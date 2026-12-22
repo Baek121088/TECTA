@@ -1,0 +1,102 @@
+# Tests, builds and publishes a release when a version tag (v0.0.1) is pushed.
+# Run by hand, it does everything except publish.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: "1.99.0"
+  INNO_URL: https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe
+  INNO_SHA256: 9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  test:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal --component rustfmt && rustup default $env:RUST_TOOLCHAIN
+      - run: cargo fmt --check
+      - run: cargo test --locked --config profile.dev.debug=false
+
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check that the tag is the version in Cargo.toml
+        if: github.ref_type == 'tag'
+        run: |
+          $version = (Select-String Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "Tag $env:GITHUB_REF_NAME, but Cargo.toml says $version" }
+      - run: rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal && rustup default $env:RUST_TOOLCHAIN
+      - name: Install Inno Setup
+        run: |
+          $setup = "$env:RUNNER_TEMP\innosetup.exe"
+          Invoke-WebRequest $env:INNO_URL -OutFile $setup
+          if ((Get-FileHash $setup).Hash -ne $env:INNO_SHA256) { throw 'Inno Setup download does not match' }
+          Start-Process $setup '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS' -Wait
+      - name: Build and package
+        run: ./scripts/package.ps1 -SkipTests -RequireInstaller
+      - name: Install, start and uninstall
+        run: ./scripts/test-installer.ps1 -Setup (Resolve-Path dist/tecta-*-setup.exe)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            dist/*.zip
+            dist/*-setup.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          { cat docs/release-notes.md; printf '\n**SHA-256**\n```\n'; cat dist/SHA256SUMS.txt; printf '```\n'; } > notes.md
+          title="TECTA ${GITHUB_REF_NAME#v}"
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+            gh release edit "$GITHUB_REF_NAME" --title "$title (demo)" --notes-file notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --prerelease --title "$title (demo)" --notes-file notes.md
+          fi

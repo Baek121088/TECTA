@@ -22,9 +22,12 @@ TECTA는 Windows용 건축 장면 편집기입니다. 벽, 바닥, 지붕, 계�
 
 Windows 10 또는 11(64비트)과 DirectX 12나 Vulkan을 지원하는 GPU가 필요합니다.
 
-1. [Releases](https://github.com/Baek121088/TECTA/releases)에서
-   `tecta-0.0.1-windows-x64.zip`을 받아 압축을 풉니다.
-2. `tecta.exe`를 실행합니다. 설치는 필요 없습니다.
+[Releases](https://github.com/Baek121088/TECTA/releases)에서 받습니다.
+
+- **설치형 `tecta-0.0.1-setup.exe`(추천):** 관리자 권한 없이 설치되고, 시작 메뉴에
+  추가되며 `.tecta` 파일이 TECTA로 열립니다. 작업은 `문서\TECTA`에 저장됩니다.
+  Windows **설정 › 앱**에서 제거해도 만든 프로젝트는 남습니다.
+- **무설치형 `tecta-0.0.1-windows-x64.zip`:** 압축을 풀고 `tecta.exe`를 실행합니다.
 
 코드 서명이 없어 Windows가 실행 전에 경고할 수 있습니다.
 [SECURITY.md](SECURITY.md)를 참고하세요.

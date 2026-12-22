@@ -3,6 +3,10 @@
 //! Viewport foundation: Unreal-style navigation, construction grid and
 //! perspective/orthographic views.
 
+// No console window beside the editor. `--mcp` talks through pipes, which
+// work all the same.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app_icon;
 mod array;
 mod building;
@@ -58,13 +62,16 @@ fn main() {
         return;
     }
     let launch = project::launch_path(std::env::args_os().skip(1));
-    if launch.is_some()
-        && let Ok(exe) = std::env::current_exe()
+    if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        // Explorer starts the app in the project's folder. Relative folders
-        // stay beside the program, as when it is started by itself.
-        let _ = std::env::set_current_dir(dir);
+        if let Some(home) = project::installed_home(dir) {
+            let _ = std::env::set_current_dir(home);
+        } else if launch.is_some() {
+            // Explorer starts the app in the project's folder. Relative
+            // folders stay beside the program, as when it is started by itself.
+            let _ = std::env::set_current_dir(dir);
+        }
     }
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.set(WindowPlugin {

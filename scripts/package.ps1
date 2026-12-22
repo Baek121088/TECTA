@@ -1,13 +1,14 @@
-# Builds the Windows release of TECTA and packages it as a zip.
+# Builds the Windows release of TECTA and packages it as a zip and an installer.
 #
-#   powershell -ExecutionPolicy Bypass -File scripts\package.ps1 [-SkipBuild] [-SkipTests]
+#   powershell -ExecutionPolicy Bypass -File scripts\package.ps1 [-SkipBuild] [-SkipTests] [-RequireInstaller]
 #
 # The build is reproducible from the same commit, toolchain and Cargo.lock:
 # dependencies come only from Cargo.lock (--locked), and BUILD-INFO.txt in
 # the package records the commit, toolchain and SHA-256 hashes.
 param(
     [switch]$SkipBuild,
-    [switch]$SkipTests
+    [switch]$SkipTests,
+    [switch]$RequireInstaller
 )
 
 $ErrorActionPreference = 'Stop'
@@ -86,5 +87,22 @@ $info = @(
 Set-Content -Encoding ascii -Path (Join-Path $stage 'BUILD-INFO.txt') -Value $info
 
 Compress-Archive -Path $stage -DestinationPath $zip
-Write-Output "Packaged $zip"
-Write-Output "SHA-256 $(Get-Sha256 $zip)"
+$outputs = @($zip)
+
+# The installer needs Inno Setup 6 (https://jrsoftware.org/isinfo.php).
+$iscc = @(${env:ProgramFiles(x86)}, $env:ProgramFiles, "$env:LOCALAPPDATA\Programs") |
+    ForEach-Object { Join-Path $_ 'Inno Setup 6\ISCC.exe' } |
+    Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($iscc) {
+    Invoke-Checked $iscc @('/Q', "/DVersion=$version", "/DStage=$stage", "/O$dist",
+        (Join-Path $PSScriptRoot 'installer.iss'))
+    $outputs += Join-Path $dist "tecta-$version-setup.exe"
+} elseif ($RequireInstaller) {
+    throw 'Inno Setup 6 was not found'
+} else {
+    Write-Warning 'Inno Setup 6 was not found: no installer was made.'
+}
+
+$sums = $outputs | ForEach-Object { "$(Get-Sha256 $_)  $(Split-Path -Leaf $_)" }
+[IO.File]::WriteAllText((Join-Path $dist 'SHA256SUMS.txt'), ($sums -join "`n") + "`n")
+$sums | Write-Output

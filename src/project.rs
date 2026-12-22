@@ -396,6 +396,45 @@ pub(crate) fn launch_path(mut args: impl Iterator<Item = std::ffi::OsString>) ->
     })
 }
 
+/// Where an installed TECTA keeps projects, exports and captures: the user's
+/// `Documents\TECTA`. `None` for the unzipped app, which keeps them beside
+/// itself. The installer leaves `installed.txt` next to the program.
+pub(crate) fn installed_home(program: &Path) -> Option<PathBuf> {
+    if !program.join("installed.txt").is_file() {
+        return None;
+    }
+    let home = documents()?.join("TECTA");
+    std::fs::create_dir_all(&home).ok()?;
+    Some(home)
+}
+
+#[cfg(windows)]
+fn documents() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHGetFolderPathW(
+            window: isize,
+            folder: i32,
+            token: isize,
+            flags: u32,
+            path: *mut u16,
+        ) -> i32;
+    }
+    const DOCUMENTS: i32 = 5;
+    // The call writes at most MAX_PATH characters.
+    let mut path = [0u16; 260];
+    // SAFETY: the buffer has the length the call requires.
+    let status = unsafe { SHGetFolderPathW(0, DOCUMENTS, 0, 0, path.as_mut_ptr()) };
+    let end = path.iter().position(|c| *c == 0)?;
+    (status == 0 && end > 0).then(|| std::ffi::OsString::from_wide(&path[..end]).into())
+}
+
+#[cfg(not(windows))]
+fn documents() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
 /// Opens `path` as soon as the app has started.
 pub(crate) fn open_at_start(app: &mut App, path: PathBuf) {
     app.world_mut().resource_mut::<Project>().launch = Some(path);

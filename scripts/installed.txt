@@ -1,0 +1,2 @@
+This copy of TECTA was installed. It keeps projects, exports and captures in
+Documents\TECTA. Without this file they are kept in this folder.

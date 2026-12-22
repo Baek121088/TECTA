@@ -26,19 +26,26 @@ DirectX 12 or Vulkan.
 
 ## Run
 
-Download `tecta-0.0.1-windows-x64.zip` from
-[Releases](https://github.com/Baek121088/TECTA/releases), unzip it and start `tecta.exe`. No installer and
-no extra files are needed: shaders and fonts are built in. The program is not
-code-signed, so Windows may ask before it starts; see [SECURITY.md](SECURITY.md).
+Get it from [Releases](https://github.com/Baek121088/TECTA/releases):
 
-TECTA writes into its working directory:
+- **`tecta-0.0.1-setup.exe`** installs TECTA for you alone, without administrator
+  rights, adds it to the Start menu and opens `.tecta` files with it. Remove it in
+  Windows **Settings › Apps**; your projects stay.
+- **`tecta-0.0.1-windows-x64.zip`** needs no installation: unzip it and start
+  `tecta.exe`.
+
+The program is not code-signed, so Windows may ask before it starts; see
+[SECURITY.md](SECURITY.md).
+
+TECTA keeps your work in `Documents\TECTA` when installed, and in the folder it is
+started in when unzipped:
 
 - `projects/` – untitled project autosaves
 - `exports/` – default export location
 - `captures/` – screenshots
 
-and keeps its catalogues (imported model library, material library, last
-project) in `%LOCALAPPDATA%\TECTA`.
+Its catalogues (imported model library, material library, last project) are in
+`%LOCALAPPDATA%\TECTA`.
 
 See [docs/user-guide.md](docs/user-guide.md) for the workflow and shortcuts
 and [docs/project-files.md](docs/project-files.md) for saving, autosave and
@@ -55,16 +62,21 @@ cargo test --locked                # tests
 cargo build --release --locked     # target\release\tecta.exe
 ```
 
-To build, test and package a release zip with its build record:
+To build, test and package a release (the installer needs
+[Inno Setup 6](https://jrsoftware.org/isinfo.php)):
 
 ```
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 ```
 
-This writes `dist\tecta-<version>-windows-x64.zip` containing `tecta.exe`,
+This writes `dist\tecta-<version>-setup.exe`, `SHA256SUMS.txt` and
+`dist\tecta-<version>-windows-x64.zip` containing `tecta.exe`,
 this README, the license, the guides, `THIRD-PARTY-LICENSES` and `BUILD-INFO.txt`
 (commit, toolchain and SHA-256 hashes). A rebuild from the same commit,
 toolchain and `Cargo.lock` uses identical dependencies.
+
+Pushing a tag such as `v0.0.1` that matches the version in `Cargo.toml` makes
+GitHub test, build and publish the release (`.github/workflows/release.yml`).
 
 ## License
 

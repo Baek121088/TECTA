@@ -15,4 +15,5 @@ What to know when you use it:
 - Models read only files in their own folder. Projects do not open files on
   network computers you have not used in TECTA before.
 - `tecta.exe` is not code-signed, so Windows SmartScreen may warn about it.
-  Compare its SHA-256 with the release page, or build it yourself.
+  Releases are built by GitHub from this repository:
+  `gh attestation verify <file> --repo Baek121088/TECTA` checks a download.
