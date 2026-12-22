@@ -1,0 +1,57 @@
+#usda 1.0
+(
+    defaultPrim = "Atrium"
+    metersPerUnit = 0.01
+    upAxis = "Z"
+)
+
+def Xform "Atrium" (
+    prepend apiSchemas = ["MaterialBindingAPI"]
+)
+{
+    rel material:binding = </Atrium/Looks/Brass>
+    double3 xformOp:translate = (100, 200, 300)
+    float3 xformOp:rotateXYZ = (0, 0, 90)
+    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+
+    def Mesh "Panel"
+    {
+        matrix4d xformOp:transform = (
+            (2, 0, 0, 0),
+            (0, 1, 0, 0),
+            (0, 0, 1, 0),
+            (10, 0, 20, 1)
+        )
+        uniform token[] xformOpOrder = ["xformOp:transform"]
+        point3f[] points = [(0,0,0), (50,0,0), (50,50,0), (0,50,0)]
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        normal3f[] normals = [(0, 0, 1), (0, 0, 1)] (
+            interpolation = "uniform"
+        )
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1), (0.2, 0.3)] (
+            interpolation = "faceVarying"
+        )
+        int[] primvars:st:indices = [0, 1, 2, 4, 2, 3]
+        uniform token subdivisionScheme = "none"
+        uniform bool doubleSided = true
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Brass"
+        {
+            token outputs:surface.connect = </Atrium/Looks/Brass/PBR.outputs:surface>
+            def Shader "PBR"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.75, 0.45, 0.12)
+                color3f inputs:emissiveColor = (0.03, 0.02, 0)
+                float inputs:roughness = 0.26
+                float inputs:metallic = 0.9
+                float inputs:opacity = 0.8
+                token outputs:surface
+            }
+        }
+    }
+}
