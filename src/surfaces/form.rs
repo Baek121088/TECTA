@@ -7,6 +7,7 @@ use super::parts::{self, Fitted, PartKind, RoofParts};
 use super::profile::{self, Profile, Shape, axis};
 use super::skeleton::{Rise, Skeleton};
 use super::{MeshData, plan_to_world};
+use crate::ornament::joinery::roof::{self, Tone};
 use crate::walls::geometry;
 use bevy::prelude::*;
 use std::collections::HashMap;
@@ -174,11 +175,15 @@ pub(super) struct Built {
     pub main: Layer,
     pub second: usize,
     pub cover: Layer,
-    /// Flashings, gutters, glass: in their own colours.
+    /// Flashings, gutters, joinery: in their own colours.
     pub fittings: Layer,
     /// Walls up into the gables, with the plan line they stand on.
     pub gables: Vec<(Vec2, Vec2, MeshData)>,
+    /// Panes of the roof parts.
+    pub glass: Layer,
     pub fitted: Vec<Fitted>,
+    /// The part that was asked for.
+    pub piece: MeshData,
     pub ends: Vec<EndSpot>,
     /// Highest point, and the middle of the longest eave.
     pub peak: Vec3,
@@ -192,7 +197,6 @@ pub(super) fn colors(covering: Covering) -> [[f32; 3]; 2] {
 }
 
 const LEAD: [f32; 3] = [0.20, 0.22, 0.24];
-const GLASS: [f32; 3] = [0.025, 0.04, 0.055];
 const WHITE: [f32; 3] = [0.80, 0.79, 0.76];
 const ZINC: [f32; 3] = [0.33, 0.35, 0.36];
 
@@ -1131,6 +1135,17 @@ fn double(points: &[Vec2]) -> Vec<bevy::math::DVec2> {
     points.iter().map(|p| p.as_dvec2()).collect()
 }
 
+/// What a roof is built for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Aim {
+    #[default]
+    Whole,
+    /// Only to see which of its parts fit.
+    Fits,
+    /// To see one of them by itself.
+    Piece(usize),
+}
+
 pub(super) struct Order<'a> {
     pub profile: &'a Profile,
     pub form: &'a Form,
@@ -1140,6 +1155,7 @@ pub(super) struct Order<'a> {
     pub thickness: f32,
     pub drop: Option<f32>,
     pub parts: &'a RoofParts,
+    pub aim: Aim,
 }
 
 const FIT: &str = "The overhang does not fit this outline. Reduce it.";
@@ -1351,8 +1367,11 @@ impl Order<'_> {
             caps: trim.ridge,
             scale: (area * each / BUDGET).sqrt().max(1.0),
         };
-        finish(&deck, base + top, &how, &mut out.cover, &mut out.fittings);
-        if trim.gutters {
+        let whole = self.aim == Aim::Whole;
+        if whole {
+            finish(&deck, base + top, &how, &mut out.cover, &mut out.fittings);
+        }
+        if trim.gutters && whole {
             gutters(
                 &body,
                 base + depth,
@@ -1363,7 +1382,9 @@ impl Order<'_> {
             );
         }
         let boarded = outline_of(&body);
-        self.gables(&body, base, depth.max(top * 0.6), &mut out);
+        if whole {
+            self.gables(&body, base, depth.max(top * 0.6), &mut out);
+        }
         let host = parts::Host {
             outline: &boarded,
             centre,
@@ -1382,16 +1403,25 @@ impl Order<'_> {
         let mut trial = MeshData::default();
         out.fitted = parts::add(&mut trial, &host, self.parts);
         for fitted in &out.fitted {
-            let part = &self.parts.0[fitted.slot];
-            build_part(
-                part,
-                &host,
-                &how,
+            if self.aim == Aim::Fits || matches!(self.aim, Aim::Piece(s) if s != fitted.slot) {
+                continue;
+            }
+            let made = build_part(&self.parts.0[fitted.slot], &host, &how);
+            if self.aim != Aim::Whole {
+                out.piece = made.whole();
+                continue;
+            }
+            let own = [
                 &mut out.main,
                 &mut below,
                 &mut out.cover,
                 &mut out.fittings,
-            );
+                &mut out.glass,
+            ];
+            for (layer, more) in own.into_iter().zip(made.layers()) {
+                append(&mut layer.mesh, more.mesh);
+                layer.tints.extend(more.tints);
+            }
         }
         out.main.tint([1.0; 3]);
         out.second = out.main.mesh.indices.len() / 3;
@@ -1482,71 +1512,77 @@ impl Order<'_> {
         for i in 0..n {
             let (a, b) = (self.points[i], self.points[(i + 1) % n]);
             let (c, d) = (inner(i), inner((i + 1) % n));
-            let length = a.distance(b);
             if (d - c).dot(b - a) <= 0.0 {
                 continue;
             }
-            // Where the wall line passes from face to face.
-            let mut cuts = vec![0.0f32, 1.0];
+            // Only where the roof leaves the wall line.
+            let under = |face: &Face, p: Vec2| base + frame.height(face, p) - self.base;
+            let inward = along(i).perp();
+            let clear = frame.faces.iter().any(|face| {
+                let run = clip(&frame.plan(face), a + inward * 1e-3, inward);
+                let run = clip(&run, a + inward * 2e-3, -inward);
+                let run = clip(&run, a, along(i));
+                clip(&run, b, -along(i))
+                    .iter()
+                    .any(|&p| under(face, p) > 0.03)
+            });
+            if !clear {
+                continue;
+            }
+            // Up into the boards, so no light shows.
+            let sunk = depth * 0.5;
+            let mut mesh = MeshData::default();
+            let strip = [a, b, d, c];
+            let side = |k: usize| (strip[(k + 1) % 4] - strip[k]).normalize_or_zero();
             for face in &frame.faces {
-                for k in 0..face.ring.len() {
-                    let p = frame.points[face.ring[k]].xz();
-                    let q = frame.points[face.ring[(k + 1) % face.ring.len()]].xz();
-                    let (u, v) = (b - a, q - p);
-                    let den = u.perp_dot(v);
-                    if den.abs() < 1e-6 {
+                let ring = frame.plan(face);
+                for tri in geometry::triangulate(&ring) {
+                    // The piece of the wall under this part of the roof.
+                    let mut piece = tri.map(|k| ring[k]).to_vec();
+                    for (k, &at) in strip.iter().enumerate() {
+                        piece = clip(&piece, at, side(k).perp());
+                    }
+                    if let Some(up) = face.gradient.try_normalize() {
+                        let foot = ring[0] - up * (under(face, ring[0]) / face.gradient.length());
+                        piece = clip(&piece, foot, up);
+                    }
+                    if piece.len() < 3 || geometry::signed_area(&piece).abs() < 1e-7 {
                         continue;
                     }
-                    let s = (p - a).perp_dot(v) / den;
-                    let t = (p - a).perp_dot(u) / den;
-                    if (0.0..=1.0).contains(&s) && (-1e-3..=1.001).contains(&t) {
-                        cuts.push(s);
+                    let top = |p: Vec2| self.base + under(face, p).max(0.0) + sunk;
+                    let up = normal(face.gradient);
+                    for k in 1..piece.len() - 1 {
+                        let q = [piece[0], piece[k], piece[k + 1]];
+                        let head = q.map(|p| plan_to_world(p, top(p)));
+                        mesh.triangle(head, up, |v| crate::uv::project(v, up));
+                        let foot = q.map(|p| plan_to_world(p, self.base));
+                        mesh.triangle(foot, Vec3::NEG_Y, |v| crate::uv::project(v, Vec3::NEG_Y));
                     }
-                }
-            }
-            cuts.sort_by(f32::total_cmp);
-            cuts.dedup_by(|x, y| (*x - *y) * length < 1e-3);
-            let mut mesh = MeshData::default();
-            let outward = plan_to_world(-along(i).perp(), 0.0);
-            for pair in cuts.windows(2) {
-                let mid = a.lerp(b, (pair[0] + pair[1]) * 0.5) + along(i).perp() * 1e-3;
-                let face = &frame.faces[frame.over(mid)];
-                let under = |p: Vec2| base + frame.height(face, p) - self.base;
-                let (mut s, mut t) = (pair[0], pair[1]);
-                let (hs, ht) = (under(a.lerp(b, s)), under(a.lerp(b, t)));
-                if hs.max(ht) < 0.03 {
-                    continue;
-                }
-                if hs < 0.0 {
-                    s += (t - s) * -hs / (ht - hs);
-                } else if ht < 0.0 {
-                    t -= (t - s) * -ht / (hs - ht);
-                }
-                // Up into the boards, so no light shows.
-                let sunk = depth * 0.5;
-                let line = |s: f32| {
-                    let (p, q) = (a.lerp(b, s), c.lerp(d, s));
-                    [
-                        plan_to_world(p, self.base),
-                        plan_to_world(p, self.base + under(p).max(0.0) + sunk),
-                        plan_to_world(q, self.base + under(q).max(0.0) + sunk),
-                        plan_to_world(q, self.base),
-                    ]
-                };
-                let (p, q) = (line(s), line(t));
-                for (quad, n) in [
-                    ([p[0], q[0], q[1], p[1]], outward),
-                    ([p[1], q[1], q[2], p[2]], Vec3::Y),
-                    ([p[2], q[2], q[3], p[3]], -outward),
-                    ([p[3], q[3], q[0], p[0]], Vec3::NEG_Y),
-                ] {
-                    mesh.smooth_quad(quad, [n; 4], |v| crate::uv::project(v, n));
-                }
-                // Ends that stand free.
-                for (ring, at, n) in [(p, s, -1.0), (q, t, 1.0)] {
-                    if (at <= 0.0 || at >= 1.0) && ring[1].y - ring[0].y > sunk + 0.02 {
-                        let n = plan_to_world(along(i) * n, 0.0);
-                        mesh.smooth_quad(ring, [n; 4], |v| crate::uv::project(v, n));
+                    // Its sides, where they are the wall's.
+                    for (k, &p) in piece.iter().enumerate() {
+                        let q = piece[(k + 1) % piece.len()];
+                        let on = |s: usize| {
+                            let off = |v: Vec2| (v - strip[s]).dot(side(s).perp()).abs();
+                            off(p) < 1e-4 && off(q) < 1e-4
+                        };
+                        let Some(s) = (0..4).find(|&s| on(s)) else {
+                            continue;
+                        };
+                        // An end that runs into the next wall's is not seen.
+                        if s % 2 == 1 && top(p).max(top(q)) - self.base <= sunk + 0.02 {
+                            continue;
+                        }
+                        let n = plan_to_world(-side(s).perp(), 0.0);
+                        mesh.smooth_quad(
+                            [
+                                plan_to_world(p, self.base),
+                                plan_to_world(q, self.base),
+                                plan_to_world(q, top(q)),
+                                plan_to_world(p, top(p)),
+                            ],
+                            [n; 4],
+                            |v| crate::uv::project(v, n),
+                        );
                     }
                 }
             }
@@ -1555,6 +1591,21 @@ impl Order<'_> {
             }
         }
     }
+}
+
+/// What of a convex outline lies on the side of `at` that `inward` points to.
+fn clip(ring: &[Vec2], at: Vec2, inward: Vec2) -> Vec<Vec2> {
+    let mut out = Vec::with_capacity(ring.len() + 1);
+    for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+        let (s, t) = ((a - at).dot(inward), (b - at).dot(inward));
+        if s >= 0.0 {
+            out.push(a);
+        }
+        if (s < 0.0) != (t < 0.0) {
+            out.push(a.lerp(b, s / (s - t)));
+        }
+    }
+    out
 }
 
 /// The outer ring of a frame.
@@ -1591,105 +1642,101 @@ pub(super) fn append(mesh: &mut MeshData, part: MeshData) {
         .extend(part.indices.into_iter().map(|i| i + base));
 }
 
-/// A box on a slope: `size` along `across`, along `up` and off the surface.
-fn block(mesh: &mut MeshData, corner: Vec3, [x, y, z]: [Vec3; 3]) {
-    let c = |a: f32, b: f32, d: f32| corner + x * a + y * b + z * d;
-    for (q, n) in [
-        (
-            [c(0., 0., 0.), c(1., 0., 0.), c(1., 1., 0.), c(0., 1., 0.)],
-            -z,
-        ),
-        (
-            [c(0., 0., 1.), c(1., 0., 1.), c(1., 1., 1.), c(0., 1., 1.)],
-            z,
-        ),
-        (
-            [c(0., 0., 0.), c(1., 0., 0.), c(1., 0., 1.), c(0., 0., 1.)],
-            -y,
-        ),
-        (
-            [c(0., 1., 0.), c(1., 1., 0.), c(1., 1., 1.), c(0., 1., 1.)],
-            y,
-        ),
-        (
-            [c(0., 0., 0.), c(0., 1., 0.), c(0., 1., 1.), c(0., 0., 1.)],
-            -x,
-        ),
-        (
-            [c(1., 0., 0.), c(1., 1., 0.), c(1., 1., 1.), c(1., 0., 1.)],
-            x,
-        ),
-    ] {
-        let n = n.normalize_or(Vec3::Y);
-        mesh.smooth_quad(q, [n; 4], |p| crate::uv::project(p, n));
+/// The layers of one roof part.
+#[derive(Default)]
+struct Part {
+    main: Layer,
+    below: Layer,
+    cover: Layer,
+    fittings: Layer,
+    glass: Layer,
+}
+
+impl Part {
+    fn layers(self) -> [Layer; 5] {
+        [self.main, self.below, self.cover, self.fittings, self.glass]
+    }
+
+    fn whole(self) -> MeshData {
+        let mut whole = MeshData::default();
+        for layer in self.layers() {
+            append(&mut whole, layer.mesh);
+        }
+        whole
+    }
+
+    /// Takes in what was made about the origin, its axes laid along `x`, `y`
+    /// and `z` at `at`.
+    fn stand(&mut self, pieces: roof::Pieces, at: Vec3, [x, y, z]: [Vec3; 3]) {
+        let turn = |p: [f32; 3]| x * p[0] + y * p[1] + z * p[2];
+        for (tone, mut mesh) in pieces {
+            for p in &mut mesh.positions {
+                *p = (at + turn(*p)).to_array();
+            }
+            for n in &mut mesh.normals {
+                *n = turn(*n).to_array();
+            }
+            let (layer, tint) = match tone {
+                Tone::Wall => (&mut self.below, [1.0; 3]),
+                Tone::Glass => (&mut self.glass, [1.0; 3]),
+                Tone::Paint => (&mut self.fittings, WHITE),
+                Tone::Lead => (&mut self.fittings, LEAD),
+                Tone::Iron => (&mut self.fittings, [0.035, 0.037, 0.04]),
+                Tone::Stone => (&mut self.fittings, [0.42, 0.40, 0.37]),
+                Tone::Clay => (&mut self.fittings, [0.46, 0.19, 0.10]),
+                Tone::Cloth => (&mut self.fittings, [0.62, 0.57, 0.48]),
+                Tone::Dark => (&mut self.fittings, [0.012, 0.012, 0.013]),
+            };
+            append(&mut layer.mesh, mesh);
+            layer.tint(tint);
+        }
     }
 }
 
-/// A frame around a pane, `width` by `height` from `corner`.
-fn window(fittings: &mut Layer, corner: Vec3, x: Vec3, y: Vec3, out: Vec3, bars: bool) {
-    const BAR: f32 = 0.055;
-    let (width, height) = (x.length(), y.length());
-    let (i, j) = (x / width, y / height);
-    let mut bar = |from: Vec3, a: Vec3, b: Vec3, deep: f32| {
-        block(
-            &mut fittings.mesh,
-            from - out * 0.02,
-            [a, b, out * (deep + 0.02)],
-        );
-        fittings.tint(WHITE);
-    };
-    bar(corner, x, j * BAR, 0.05);
-    bar(corner + y - j * BAR, x, j * BAR, 0.05);
-    bar(corner + j * BAR, i * BAR, y - j * 2.0 * BAR, 0.05);
-    bar(
-        corner + x - i * BAR + j * BAR,
-        i * BAR,
-        y - j * 2.0 * BAR,
-        0.05,
-    );
-    if bars {
-        let thin = 0.03;
-        bar(
-            corner + x * 0.5 - i * thin * 0.5 + j * BAR,
-            i * thin,
-            y - j * 2.0 * BAR,
-            0.035,
-        );
-        if height > 0.8 {
-            bar(
-                corner + y * 0.58 + i * BAR,
-                x - i * 2.0 * BAR,
-                j * thin,
-                0.035,
-            );
-        }
+/// A part as it would look on an endless slope: to show it where it does
+/// not fit. `hit` is a point on the roof, `eave` the height of its eaves.
+pub(super) fn loose(
+    part: &parts::RoofPart,
+    covering: Covering,
+    centre: Vec2,
+    eave: f32,
+    hit: Vec3,
+    gradient: Vec2,
+) -> Option<MeshData> {
+    if part.kind.gabled() && gradient.length() < 0.05 {
+        return None;
     }
-    let pane = corner + out * 0.012;
-    fittings
-        .mesh
-        .smooth_quad([pane, pane + x, pane + x + y, pane + y], [out; 4], |p| {
-            crate::uv::project(p, out)
-        });
-    fittings.tint(GLASS);
+    let host = parts::Host {
+        outline: &[],
+        centre,
+        eave,
+        face: &|p: Vec2| parts::Face {
+            index: 0,
+            top: hit.y + gradient.dot(p - hit.xz()),
+            gradient,
+        },
+    };
+    let how = Finish {
+        covering,
+        caps: true,
+        scale: 1.0,
+    };
+    Some(build_part(part, &host, &how).whole())
 }
 
 /// Builds a dormer, cross gable, chimney or skylight that fits.
-fn build_part(
-    part: &parts::RoofPart,
-    host: &parts::Host,
-    how: &Finish,
-    main: &mut Layer,
-    below: &mut Layer,
-    cover: &mut Layer,
-    fittings: &mut Layer,
-) {
+fn build_part(part: &parts::RoofPart, host: &parts::Host, how: &Finish) -> Part {
+    let mut out = Part::default();
     let mut at = host.centre + part.at;
     let face = (host.face)(at);
     let down = (-face.gradient).try_normalize().unwrap_or(Vec2::Y);
     let across = down.perp();
     let slope = face.gradient.length();
     let half = part.width * 0.5;
-    let side = plan_to_world(across, 0.0);
+    let front_out = plan_to_world(down, 0.0);
+    let axes = [Vec3::Y.cross(front_out), Vec3::Y, front_out];
+    // How far tiles stand out of the deck.
+    let raise = how.covering.cap().1.max(0.02);
     match part.kind {
         PartKind::Dormer | PartKind::CrossGable => {
             let mut front = face.top;
@@ -1703,41 +1750,102 @@ fn build_part(
             let pitch = part.pitch.to_radians().tan();
             let eave = front + wall;
             let rise = half * pitch;
+            // The eaves of a cross gable are the roof's own.
+            let over = if cross { 0.0 } else { 0.10f32.min(half * 0.3) };
+            let reach = if cross { 0.02 } else { 0.12 };
+            let shape = roof::Front {
+                width: part.width,
+                wall,
+                pitch,
+                over,
+                nose: reach,
+                slope,
+                raise,
+            };
             // The walls, from inside the roof up to their own eaves.
             // At the eaves it only has to meet the boards.
             let deep = if cross { 0.12 } else { 0.35 };
-            let back = at - down * ((eave + rise - front) / slope + 0.05);
-            let ring = |p: Vec2| {
-                [
-                    plan_to_world(p - across * half, front - deep),
-                    plan_to_world(p + across * half, front - deep),
-                    plan_to_world(p + across * half, eave),
-                    plan_to_world(p, eave + rise),
-                    plan_to_world(p - across * half, eave),
-                ]
+            let back = (rise + wall) / slope + 0.05;
+            let foot = plan_to_world(at, front);
+            let place = |x: f32, y: f32, z: f32| foot + axes[0] * x + axes[1] * y + axes[2] * z;
+            let below = &mut out.below;
+            let flat = |mesh: &mut MeshData, ring: &[Vec3], n: Vec3| {
+                for i in 1..ring.len() - 1 {
+                    mesh.triangle([ring[0], ring[i], ring[i + 1]], n, |p| {
+                        crate::uv::project(p, n)
+                    });
+                }
             };
-            let front_out = plan_to_world(down, 0.0);
-            let (f, b) = (ring(at), ring(back));
-            for t in [[0, 1, 2], [0, 2, 4], [2, 3, 4]] {
-                below.mesh.triangle(t.map(|i| f[i]), front_out, |p| {
-                    crate::uv::project(p, front_out)
-                });
+            let top = |x: f32| wall + (half - x.abs()) * pitch;
+            let front_face = |mesh: &mut MeshData, ring: &[[f32; 2]]| {
+                let ring: Vec<Vec3> = ring.iter().map(|p| place(p[0], p[1], 0.0)).collect();
+                flat(mesh, &ring, front_out);
+            };
+            if let Some(light) = shape.light() {
+                // Round the opening, which is lined up to the window.
+                let (a, b) = (light.min, light.max);
+                for ring in [
+                    vec![[-half, -deep], [a.x, -deep], [a.x, top(a.x)], [-half, wall]],
+                    vec![[b.x, -deep], [half, -deep], [half, wall], [b.x, top(b.x)]],
+                    vec![[a.x, -deep], [b.x, -deep], [b.x, a.y], [a.x, a.y]],
+                    vec![
+                        [a.x, b.y],
+                        [b.x, b.y],
+                        [b.x, top(b.x)],
+                        [0.0, top(0.0)],
+                        [a.x, top(a.x)],
+                    ],
+                ] {
+                    front_face(&mut below.mesh, &ring);
+                }
+                let corners = [[a.x, a.y], [b.x, a.y], [b.x, b.y], [a.x, b.y]];
+                for (i, n) in [axes[1], -axes[0], -axes[1], axes[0]]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let (p, q) = (corners[i], corners[(i + 1) % 4]);
+                    flat(
+                        &mut below.mesh,
+                        &[
+                            place(p[0], p[1], 0.0),
+                            place(q[0], q[1], 0.0),
+                            place(q[0], q[1], -roof::BACK),
+                            place(p[0], p[1], -roof::BACK),
+                        ],
+                        n,
+                    );
+                }
+            } else {
+                front_face(
+                    &mut below.mesh,
+                    &[
+                        [-half, -deep],
+                        [half, -deep],
+                        [half, wall],
+                        [0.0, wall + rise],
+                        [-half, wall],
+                    ],
+                );
             }
             if !cross {
-                for (i, j, n) in [(1, 2, side), (4, 0, -side)] {
-                    below
-                        .mesh
-                        .smooth_quad([f[i], b[i], b[j], f[j]], [n; 4], |p| {
-                            crate::uv::project(p, n)
-                        });
+                for s in [-1.0f32, 1.0] {
+                    let x = s * half;
+                    flat(
+                        &mut below.mesh,
+                        &[
+                            place(x, -deep, 0.0),
+                            place(x, -deep, -back),
+                            place(x, wall, -back),
+                            place(x, wall, 0.0),
+                        ],
+                        axes[0] * s,
+                    );
                 }
             }
             below.tint([1.0; 3]);
-            // Its own roof: two faces that run back into the slope. The
-            // eaves of a cross gable are the roof's own.
-            let over = if cross { 0.0 } else { 0.10f32.min(half * 0.3) };
+            // Its own roof: two faces that run back into the slope.
             let lift = 0.05;
-            let nose = at + down * if cross { 0.02 } else { 0.12 };
+            let nose = at + down * reach;
             let run = |y: f32| at - down * ((y - front) / slope);
             let low = eave - over * pitch;
             let (ridge_back, eave_back) = (run(eave + rise + lift), run(low + lift));
@@ -1761,119 +1869,47 @@ fn build_part(
             };
             let rings = vec![(turn(vec![0, 3, 2, 1]), -g), (turn(vec![0, 1, 4, 5]), g)];
             let frame = Frame::new(points, rings, false);
-            frame.shell(0.0, lift, lift, &mut main.mesh, &mut below.mesh);
-            main.tint([1.0; 3]);
-            below.tint([1.0; 3]);
-            finish(&frame, lift, how, cover, fittings);
-            // Its window.
-            let (w, h, sill) = if cross {
-                let w = (part.width * 0.26).clamp(0.3, 1.1);
-                (w, (rise * 0.42).min(1.2), front + rise * 0.16)
+            frame.shell(0.0, lift, lift, &mut out.main.mesh, &mut out.below.mesh);
+            out.main.tint([1.0; 3]);
+            out.below.tint([1.0; 3]);
+            finish(&frame, lift, how, &mut out.cover, &mut out.fittings);
+            let work = if cross {
+                roof::gable(&shape)
             } else {
-                (
-                    (part.width - 0.36).max(part.width * 0.6),
-                    (wall - 0.16).max(wall * 0.6),
-                    front + 0.08,
-                )
+                roof::dormer(&shape)
             };
-            if h > 0.25 && w > 0.25 {
-                let corner = plan_to_world(at - across * w * 0.5, sill);
-                window(fittings, corner, side * w, Vec3::Y * h, front_out, true);
-            }
+            out.stand(work, foot, axes);
         }
         PartKind::Chimney => {
             let long = part.depth.max(0.01) * 0.5;
-            let corner = |x: f32, y: f32| at + across * x + down * y;
-            let tops: Vec<f32> = [-1.0, 0.0, 1.0]
+            let around: Vec<parts::Face> = [-1.0, 0.0, 1.0]
                 .into_iter()
-                .flat_map(|x| [-1.0, 0.0, 1.0].map(|y| corner(x * half, y * long)))
-                .map(|p| (host.face)(p).top)
+                .flat_map(|x| [-1.0, 0.0, 1.0].map(|y| at + across * x * half + down * y * long))
+                .map(|p| (host.face)(p))
                 .collect();
-            let low = tops.iter().copied().fold(f32::INFINITY, f32::min) - 0.3;
-            let high =
-                tops.iter().copied().fold(f32::NEG_INFINITY, f32::max) + part.height.max(0.05);
-            let stack = |mesh: &mut MeshData, grow: f32, lo: f32, hi: f32| {
-                let (x, y) = (half + grow, long + grow);
-                block(
-                    mesh,
-                    plan_to_world(corner(-x, -y), lo),
-                    [
-                        side * 2.0 * x,
-                        Vec3::Y * (hi - lo),
-                        plan_to_world(down, 0.0) * 2.0 * y,
-                    ],
-                );
+            let tops = || around.iter().map(|f| f.top);
+            let same = around.iter().all(|f| f.index == face.index);
+            let stack = roof::Stack {
+                half: Vec2::new(half, long),
+                low: tops().fold(f32::INFINITY, f32::min) - 0.3 - face.top,
+                high: tops().fold(f32::NEG_INFINITY, f32::max) + part.height.max(0.05) - face.top,
+                slope: (same && slope > 0.02).then_some(slope),
+                raise,
             };
-            stack(&mut below.mesh, 0.0, low, high - 0.14);
-            below.tint([1.0; 3]);
-            // A stepped head under the cap.
-            stack(&mut below.mesh, 0.03, high - 0.14, high - 0.07);
-            stack(&mut below.mesh, 0.06, high - 0.07, high);
-            below.tint([0.9; 3]);
-            stack(&mut fittings.mesh, 0.02, high, high + 0.05);
-            fittings.tint([0.42, 0.40, 0.37]);
-            let (long_side, count) = if half >= long {
-                (across * half, (part.width / 0.42).floor())
-            } else {
-                (down * long, (part.depth / 0.42).floor())
-            };
-            let count = (count as i32).clamp(1, 8);
-            let radius = 0.11f32.min(half.min(long) * 0.55);
-            for k in 0..count {
-                let s = (k as f32 + 0.5) / count as f32 * 2.0 - 1.0;
-                let p = at + long_side * s;
-                let y = high + 0.05;
-                pipe(
-                    &mut fittings.mesh,
-                    &[plan_to_world(p, y - 0.01), plan_to_world(p, y + 0.30)],
-                    radius,
-                );
-                fittings.tint([0.46, 0.19, 0.10]);
-                // The dark inside.
-                let lid = y + 0.29;
-                for i in 0..8 {
-                    let a = |i: usize| {
-                        p + Vec2::from_angle(i as f32 / 8.0 * std::f32::consts::TAU) * radius
-                    };
-                    fittings.mesh.triangle(
-                        [
-                            plan_to_world(p, lid),
-                            plan_to_world(a(i), lid),
-                            plan_to_world(a(i + 1), lid),
-                        ],
-                        Vec3::Y,
-                        |v| v.xz(),
-                    );
-                }
-                fittings.tint([0.015; 3]);
-            }
+            out.stand(roof::chimney(&stack), plan_to_world(at, face.top), axes);
         }
         PartKind::Skylight => {
-            let long = part.depth.max(0.01) * 0.5;
-            let out = normal(face.gradient);
-            let low = at + down * long - across * half;
-            let start = plan_to_world(low, face.top + face.gradient.dot(low - at));
-            let end = at - down * long - across * half;
-            let end = plan_to_world(end, face.top + face.gradient.dot(end - at));
-            let raise = how.covering.cap().1.max(0.03);
-            let y = end - start;
-            // A box out of the roof with the window on top.
-            block(
-                &mut fittings.mesh,
-                start - out * 0.05,
-                [side * part.width, y, out * (raise + 0.05)],
-            );
-            fittings.tint(LEAD);
-            window(
-                fittings,
-                start + out * raise,
-                side * part.width,
-                y,
-                out,
-                false,
+            let normal = normal(face.gradient);
+            let up = Vec3::new(-down.x, slope, -down.y).normalize();
+            let work = roof::skylight(part.width, part.depth.max(0.01), raise);
+            out.stand(
+                work,
+                plan_to_world(at, face.top),
+                [up.cross(normal), up, normal],
             );
         }
     }
+    out
 }
 
 #[cfg(test)]
@@ -1911,6 +1947,7 @@ mod tests {
             thickness: 0.15,
             drop: Some(3.0),
             parts,
+            aim: Aim::Whole,
         }
     }
 
@@ -2093,5 +2130,57 @@ mod tests {
         form.set_end(Vec2::new(4.5, 0.0), End::Hip);
         assert_eq!(form.ends.len(), 1);
         assert_eq!(gables(&points, &form), 0);
+    }
+
+    /// Walls into gables beside a sharp corner once came out through the
+    /// next face of the roof.
+    #[test]
+    fn gable_walls_stay_under_the_roof() {
+        let mut dice = Dice(77);
+        let none = RoofParts::default();
+        let mut walls = 0;
+        for i in 0..250 {
+            let n = 3 + i % 3;
+            let mut turns: Vec<f64> = (0..n)
+                .map(|_| dice.roll() * std::f64::consts::TAU)
+                .collect();
+            turns.sort_by(f64::total_cmp);
+            let points: Vec<Vec2> = turns
+                .iter()
+                .map(|&a| Vec2::from_angle(a as f32) * (3.0 + dice.roll() as f32 * 5.0))
+                .collect();
+            let apart = (0..n).all(|k| points[k].distance(points[(k + 1) % n]) > 1.0);
+            if geometry::signed_area(&points) < 6.0 || !apart {
+                continue;
+            }
+            let mut p = profile(SHAPES[i % SHAPES.len()], 0.3);
+            p.pitch = 15.0 + dice.roll() as f32 * 50.0;
+            p.trim.fascia = false;
+            let centre = super::super::dome::centroid(&points).map_or(Vec2::ZERO, |(c, _)| c);
+            let mut form = Form::new(Covering::Smooth);
+            for k in 0..n {
+                let end = [End::Hip, End::Gable, End::Clipped][(dice.roll() * 3.0) as usize % 3];
+                form.set_end((points[k] + points[(k + 1) % n]) * 0.5 - centre, end);
+            }
+            let order = order(&p, &form, &points, &none);
+            let Ok(built) = order.build() else {
+                continue;
+            };
+            let (deck, _) = order.frame(p.overhang, centre).unwrap();
+            let slope = p.pitch.to_radians().tan().min(1.0);
+            let top = 3.0 - SEAT + 0.15 * (1.0 + slope * slope).sqrt();
+            for (_, _, wall) in &built.gables {
+                walls += 1;
+                for t in wall.indices.as_chunks::<3>().0 {
+                    let [a, b, c] = t.map(|i| Vec3::from(wall.positions[i as usize]));
+                    for v in [a, b, c, (a + b) * 0.5, (b + c) * 0.5, (a + b + c) / 3.0] {
+                        let face = &deck.faces[deck.over(v.xz())];
+                        let over = v.y - top - deck.height(face, v.xz());
+                        assert!(over < 0.02, "plan {i}: {over} at {v:?} of {points:?}");
+                    }
+                }
+            }
+        }
+        assert!(walls > 100, "{walls}");
     }
 }

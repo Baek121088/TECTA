@@ -1,5 +1,5 @@
 ﻿; The Windows installer. scripts\package.ps1 runs it:
-;   ISCC /DVersion=0.0.1 /DStage=<staged files> /O<folder> installer.iss
+;   ISCC /DVersion=0.0.2 /DStage=<staged files> /O<folder> installer.iss
 ; It installs for the current user only and needs no administrator rights.
 
 [Setup]
@@ -59,3 +59,60 @@ Root: HKA; Subkey: "Software\Classes\TECTA.Project\shell\open\command"; ValueTyp
 
 [Run]
 Filename: "{app}\tecta.exe"; Description: "{cm:LaunchProgram,TECTA}"; Flags: nowait postinstall skipifsilent
+; After an update from inside TECTA (src\update\install.rs), with the project
+; that was open.
+Filename: "{app}\tecta.exe"; Parameters: "{code:Project}"; Flags: nowait; Check: Updating
+
+[UninstallDelete]
+Type: files; Name: "{app}\tecta.old-*.exe"
+
+[Code]
+var
+  Aside: String;
+  Installed: Boolean;
+
+function Updating: Boolean;
+begin
+  Result := ExpandConstant('{param:TECTAUPDATE|0}') = '1';
+end;
+
+function Project(Param: String): String;
+begin
+  Result := ExpandConstant('{param:PROJECT}');
+  if Result <> '' then
+    Result := '"' + Result + '"';
+end;
+
+{ A TECTA that still runs keeps its program file, under another name. TECTA
+  removes it later. }
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Number: Integer;
+begin
+  if (CurStep = ssInstall) and Updating and FileExists(ExpandConstant('{app}\tecta.exe')) then
+  begin
+    Number := 1;
+    while FileExists(ExpandConstant('{app}\tecta.old-') + IntToStr(Number) + '.exe') do
+      Number := Number + 1;
+    Aside := ExpandConstant('{app}\tecta.old-') + IntToStr(Number) + '.exe';
+    if not RenameFile(ExpandConstant('{app}\tecta.exe'), Aside) then
+      Aside := '';
+  end;
+  if CurStep = ssPostInstall then
+    Installed := True;
+end;
+
+{ An update that failed or was stopped: the version before comes back. }
+procedure DeinitializeSetup;
+var
+  App: String;
+  Code: Integer;
+begin
+  if Updating and not Installed then
+  begin
+    App := ExpandConstant('{param:DIR}\tecta.exe');
+    if (Aside <> '') and not FileExists(App) then
+      RenameFile(Aside, App);
+    Exec(App, '--update-failed ' + Project(''), '', SW_SHOWNORMAL, ewNoWait, Code);
+  end;
+end;

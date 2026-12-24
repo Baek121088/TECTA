@@ -1,10 +1,16 @@
 //! Global render settings: background, ambient light and shadow quality.
 
+use bevy::camera::visibility::RenderLayers;
 use bevy::light::DirectionalLightShadowMap;
 use bevy::prelude::*;
 
 /// Deep cool-slate studio viewport background.
 pub const BACKGROUND: Color = Color::srgb(0.08, 0.08, 0.08);
+
+const AMBIENT: f32 = 175.0;
+/// Shows every colour as it is in the draft view's exposure, whichever way
+/// its face looks.
+const FLAT: f32 = 2200.0;
 
 pub struct RenderingPlugin;
 
@@ -14,7 +20,7 @@ impl Plugin for RenderingPlugin {
             .add_systems(
                 PostUpdate,
                 (
-                    apply_shadows,
+                    (apply_shadows, flat_view).chain(),
                     apply_colors
                         .after(crate::surfaces::rebuild)
                         .after(crate::walls::rebuild_walls),
@@ -23,7 +29,7 @@ impl Plugin for RenderingPlugin {
             .insert_resource(ClearColor(BACKGROUND))
             .insert_resource(GlobalAmbientLight {
                 color: Color::srgb(0.96, 0.96, 0.96),
-                brightness: 175.0,
+                brightness: AMBIENT,
                 ..default()
             })
             // Higher-resolution shadow map keeps the filtered (soft) edges clean.
@@ -35,6 +41,8 @@ use crate::scene::{Ground, ObjectId};
 
 #[derive(Resource, Clone, Copy, PartialEq, Eq)]
 pub struct DisplaySettings {
+    /// Light and shadow; without them everything is drawn flat, and the
+    /// cinematic look waits.
     pub shadows: bool,
     pub random: bool,
     pub seed: u32,
@@ -59,6 +67,62 @@ fn apply_shadows(settings: Res<DisplaySettings>, mut lights: Query<&mut Directio
             && light.shadow_maps_enabled != settings.shadows
         {
             light.shadow_maps_enabled = settings.shadows;
+        }
+    }
+}
+
+/// A light that the flat view keeps out of the picture.
+#[derive(Component)]
+struct Unlit;
+
+type AnyLight = Or<(
+    With<DirectionalLight>,
+    With<PointLight>,
+    With<SpotLight>,
+    With<RectLight>,
+)>;
+
+/// Without shadows the scene is drawn flat: its colours alone, evenly lit
+/// from everywhere, with no side in the dark. In the cinematic look what the
+/// sun lights brightens the shade in turn.
+#[allow(clippy::type_complexity)]
+fn flat_view(
+    mut commands: Commands,
+    settings: Res<DisplaySettings>,
+    look: Option<Res<crate::look::Look>>,
+    mut ambient: ResMut<GlobalAmbientLight>,
+    lit: Query<Entity, (AnyLight, Without<RenderLayers>)>,
+    unlit: Query<Entity, With<Unlit>>,
+    mut flat: Local<bool>,
+) {
+    if !settings.shadows {
+        for light in &lit {
+            commands.entity(light).insert((Unlit, RenderLayers::none()));
+        }
+    }
+    // The camera keeps its tone curve: another one would have every material
+    // compiled anew, and nothing to see until that is done.
+    let brightness = match look {
+        _ if !settings.shadows => FLAT,
+        Some(look) if look.enabled => look.fill(),
+        _ => AMBIENT,
+    };
+    if ambient.brightness != brightness {
+        ambient.brightness = brightness;
+        // Sunlight comes back warm from walls and ground.
+        ambient.color = if brightness == FLAT || brightness == AMBIENT {
+            Color::srgb(0.96, 0.96, 0.96)
+        } else {
+            Color::srgb(1.0, 0.96, 0.92)
+        };
+    }
+    if *flat == !settings.shadows {
+        return;
+    }
+    *flat = !settings.shadows;
+    if !*flat {
+        for light in &unlit {
+            commands.entity(light).remove::<(Unlit, RenderLayers)>();
         }
     }
 }

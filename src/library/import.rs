@@ -79,6 +79,9 @@ pub struct ImportedMaterial {
     pub metallic_roughness: Option<usize>,
     pub occlusion: Option<usize>,
     pub emissive: Option<usize>,
+    /// The built-in texture it wears instead of pictures of its own. Only
+    /// what comes with TECTA names one: `builtin:<texture>` in glTF.
+    pub builtin: Option<&'static crate::textures::Texture>,
 }
 
 #[derive(Default)]
@@ -96,6 +99,20 @@ pub struct Model {
 }
 
 impl Model {
+    /// Gives the pictures their smaller copies.
+    pub(crate) fn add_picture_copies(&mut self) {
+        use crate::textures::{Map, add_copies};
+        for (i, image) in self.images.iter_mut().enumerate() {
+            let map = if image.texture_descriptor.format.is_srgb() {
+                Map::Color
+            } else if self.materials.iter().any(|m| m.normal == Some(i)) {
+                Map::Normal
+            } else {
+                Map::Surface
+            };
+            add_copies(image, map);
+        }
+    }
     fn node(
         &mut self,
         name: String,
@@ -253,6 +270,12 @@ fn load_gltf_image(
             model.texture(&bytes(path, uri)?, kind, is_srgb)?
         }
     };
+    // Pictures repeat in glTF; hardly any file asks for anything else.
+    model.images[id].sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        ..ImageSamplerDescriptor::linear()
+    });
     cache.insert((src.index(), is_srgb), id);
     Ok(id)
 }
@@ -318,7 +341,8 @@ fn gltf_model(path: &Path) -> Read<Model> {
             base_color: Color::linear_rgba(r, g, b, a),
             metallic: pbr.metallic_factor(),
             perceptual_roughness: pbr.roughness_factor(),
-            emissive: LinearRgba::from_f32_array_no_alpha(m.emissive_factor()),
+            emissive: LinearRgba::from_f32_array_no_alpha(m.emissive_factor())
+                * m.emissive_strength().unwrap_or(1.0),
             double_sided: m.double_sided(),
             ..default()
         };
@@ -402,6 +426,10 @@ fn gltf_model(path: &Path) -> Read<Model> {
             metallic_roughness,
             occlusion,
             emissive,
+            builtin: m
+                .name()
+                .and_then(|n| n.strip_prefix("builtin:"))
+                .and_then(|n| crate::textures::named(n.split('|').next()?)),
         });
     }
     let fallback = model.materials.len();
@@ -438,11 +466,17 @@ fn gltf_model(path: &Path) -> Read<Model> {
                 .filter(|t: &Vec<[f32; 4]>| {
                     t.len() == positions.len() && t.iter().flatten().all(|v| v.is_finite())
                 });
+            let colors = reader
+                .read_colors(0)
+                .map(|c| c.into_rgba_f32().collect::<Vec<_>>())
+                .filter(|c| c.len() == positions.len() && c.iter().flatten().all(|v| v.is_finite()))
+                .unwrap_or_default();
             let mut data = MeshData {
                 positions,
                 indices,
                 normals,
                 uvs,
+                colors,
             };
             validate(&mut data)?;
             parts.push(model.parts.len());
@@ -618,6 +652,9 @@ fn sample_luma(img: &Image, x: u32, y: u32, out_w: u32, out_h: u32) -> u8 {
 /// Phase 14's image decoding path. When `repeat` is true, configures Repeat
 /// wrap addressing so UV tiling and real-world scaling tile seamlessly.
 pub(crate) fn load_texture_image(path: &Path, is_srgb: bool, repeat: bool) -> Read<Image> {
+    if let Some((texture, map)) = crate::textures::find(path) {
+        return Ok(crate::textures::image(texture, map, 1024));
+    }
     let data = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
     let sampler = if repeat {
@@ -1336,6 +1373,7 @@ mod tests {
                         normals: vec![[0., 0., 1.]; 3],
                         uvs: vec![[0., 0.]; 3],
                         indices: vec![0, 1, 2],
+                        ..default()
                     },
                     tangents: None,
                     material: 0,

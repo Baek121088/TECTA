@@ -1,14 +1,14 @@
-//! The Array tool's bar over the viewport: how the selection repeats and
+//! The Array tool's options above the tools: how the selection repeats and
 //! how many times. The cursor's readout follows it.
 
 use bevy::prelude::*;
 use bevy_egui::EguiContexts;
-use bevy_egui::egui::{self, pos2, vec2};
+use bevy_egui::egui::{self, vec2};
 
-use super::chrome::{ACCENT_BRIGHT, MUTED, readout_pill, show_glass_area};
+use super::chrome::{ACCENT_BRIGHT, MUTED, readout_pill};
+use super::docks;
 use crate::array::{ArrayEdit, ArrayMode, MAX_COPIES};
-use crate::camera::SafeViewport;
-use crate::glass::{GlassKind, GlassSurfaces};
+use crate::glass::GlassSurfaces;
 use crate::look::Capture;
 use crate::walls::EditorTool;
 
@@ -29,16 +29,12 @@ pub(super) fn array_bar(
     mut contexts: EguiContexts,
     tool: Res<EditorTool>,
     mut edit: ResMut<ArrayEdit>,
-    safe: Res<SafeViewport>,
     mut glass: ResMut<GlassSurfaces>,
     capture: Res<Capture>,
 ) -> Result {
     if *tool != EditorTool::Array || capture.hiding() {
         return Ok(());
     }
-    let Some(viewport) = safe.0 else {
-        return Ok(());
-    };
     let ctx = contexts.ctx_mut()?;
     let busy = edit.busy();
     let (selected, copies) = (edit.selected, edit.copies);
@@ -47,17 +43,8 @@ pub(super) fn array_bar(
     let before = edit.settings;
     let mut s = before;
     let mut apply = false;
-    show_glass_area(
-        ctx,
-        &mut glass,
-        "array_bar",
-        pos2(viewport.center().x, viewport.top()),
-        egui::Align2::CENTER_TOP,
-        egui::Margin::symmetric(10, 6),
-        GlassKind::Capsule,
-        |ui| {
-            ui.set_max_width((viewport.width() - 24.0).max(220.0));
-            ui.add_enabled_ui(!busy, |ui| {
+    docks::bar(ctx, &mut glass, "array_bar", |ui| {
+        ui.add_enabled_ui(!busy, |ui| {
                 ui.horizontal_wrapped(|ui| {
                             for (i, mode) in ArrayMode::ALL.into_iter().enumerate() {
                                 if ui
@@ -123,7 +110,7 @@ pub(super) fn array_bar(
                                         .on_hover_text(
                                             "Distance between copies along the wall; negative runs toward its start",
                                         );
-                                    ui.checkbox(&mut s.fill, "Fill")
+                                    crate::workspace::chrome::checkbox(ui, &mut s.fill, "Fill")
                                         .on_hover_text("As many as fit before the wall ends");
                                     ui.label(
                                         egui::RichText::new(
@@ -154,8 +141,7 @@ pub(super) fn array_bar(
                             }
                         });
                     });
-        },
-    );
+    });
     if s != before {
         edit.settings = s;
         edit.note = None;

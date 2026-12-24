@@ -237,6 +237,55 @@ fn every_edit_command_is_one_undoable_step() {
         json!({ "id": camera, "focal_length": 50, "look_at": [0, 0, 0] }),
     );
 
+    // Free editing by points, edges and faces.
+    let shape = id_of(&step(
+        app,
+        "mass.create",
+        json!({ "shape": "block", "center": [0, 9], "size": [2, 2], "height": 1 }),
+    ));
+    let out = step(
+        app,
+        "mass.transform",
+        json!({ "id": shape, "faces": [0], "move": [0, 0.5, 0], "rotate": [0, 45, 0] }),
+    );
+    assert_eq!(out["bounds"]["max"][1], 1.5);
+    assert_eq!(out["picked"]["faces"], json!([0]));
+    let out = step(
+        app,
+        "mass.edit",
+        json!({ "id": shape, "op": "extrude", "faces": [0], "distance": 0.25 }),
+    );
+    assert_eq!(out["faces"], 10);
+    step(
+        app,
+        "mass.edit",
+        json!({ "id": shape, "op": "merge", "faces": [0] }),
+    );
+    let out = step(app, "mass.finish", json!({ "id": shape, "round": 0.02 }));
+    assert_eq!(out["finish"]["round"], 0.02);
+    refused(
+        app,
+        "mass.edit",
+        json!({ "id": shape, "op": "cut", "edges": [[0, 99]] }),
+    );
+    let stair = id_of(&step(app, "stair.create", json!({ "foot": [20, 0] })));
+    refused(
+        app,
+        "mass.edit",
+        json!({ "id": stair, "op": "remove", "faces": [0] }),
+    );
+    let copy = step(app, "object.editable_copy", json!({ "id": stair }));
+    assert_eq!(copy["copy_of"], stair);
+    refused(app, "object.editable_copy", json!({ "id": stair }));
+    let copy = id_of(&copy);
+    step(
+        app,
+        "mass.edit",
+        json!({ "id": copy, "op": "remove", "faces": [0] }),
+    );
+    let back = step(app, "object.bring_back", json!({ "id": copy }));
+    assert_eq!(id_of(&back), stair);
+
     let material = id_of(&step(
         app,
         "material.create",
@@ -257,6 +306,25 @@ fn every_edit_command_is_one_undoable_step() {
         app,
         "material.assign",
         json!({ "ids": [wall], "tiling": [2, 2] }),
+    );
+    step(
+        app,
+        "material.assign",
+        json!({ "ids": [wall], "part": "top", "material": material }),
+    );
+    step(
+        app,
+        "material.assign",
+        json!({ "ids": [block], "face": 1, "material": material, "rotation_deg": 90 }),
+    );
+    let faces = &ok(app, "object.get", json!({ "id": block }))["materials"]["faces"];
+    assert_eq!(faces[0]["face"], 1);
+    assert_eq!(faces[0]["rotation_deg"], 90.0);
+    step(app, "material.clear", json!({ "ids": [block], "face": 1 }));
+    refused(
+        app,
+        "material.assign",
+        json!({ "ids": [block], "face": 999, "material": material }),
     );
     step(app, "material.clear", json!({ "ids": [wall] }));
     step(app, "material.delete", json!({ "id": material }));
@@ -1204,7 +1272,7 @@ fn stage2_ornament_steps(app: &mut App) {
     let seen = ok(app, "object.get", json!({ "id": window }));
     assert_eq!(seen["ornament"]["second_material"], "Glass", "{seen}");
     let library = ok(app, "material.list", json!({}));
-    let material = library["materials"][0]["id"].clone();
+    let material = library["materials"][2]["id"].clone();
     step(
         app,
         "material.assign",
@@ -1604,4 +1672,66 @@ fn a_built_roof_takes_a_covering_and_ends() {
     ok(app, "roof.update", json!({ "id": roof, "style": "solid" }));
     refused(app, "roof.update", json!({ "id": roof, "end": "hip" }));
     refused(app, "floor.create", json!({ "covering": "slate" }));
+}
+
+#[test]
+fn a_window_takes_a_design_and_its_settings() {
+    let mut app = editor();
+    let app = &mut app;
+    let wall = room(app)[0];
+    let made = ok(
+        app,
+        "fixture.create",
+        json!({ "wall": wall, "kind": "window", "design": "casement", "settings": { "guard": 0 } }),
+    );
+    let id = id_of(&made);
+    assert_eq!(undo_steps(app), 5);
+    let seen = ok(app, "object.get", json!({ "id": id }));
+    assert_eq!(seen["design"], "casement", "{seen}");
+    assert_eq!(seen["settings"]["guard"], 0.0);
+    step(
+        app,
+        "fixture.update",
+        json!({ "id": id, "settings": { "hood": "Cornice" }, "width": 2 }),
+    );
+    let e = refused(
+        app,
+        "fixture.update",
+        json!({ "id": id, "settings": { "wings": 2 } }),
+    );
+    assert_eq!(e.code, "unknown_param");
+    let paint = ok(app, "material.list", json!({}))["materials"][2]["id"].clone();
+    step(
+        app,
+        "material.assign",
+        json!({ "ids": [id], "material": paint, "part": "stone" }),
+    );
+    let e = refused(
+        app,
+        "material.assign",
+        json!({ "ids": [id], "material": paint, "part": "top" }),
+    );
+    assert_eq!(e.code, "not_allowed");
+    // The brush paints the wood; the stone stays as it is.
+    let stone = |app: &mut App| {
+        let mut q = app
+            .world_mut()
+            .query::<(&crate::scene::ObjectId, &crate::materials::MaterialSlots)>();
+        let (_, s) = q.iter(app.world()).find(|(k, _)| k.0 == id).unwrap();
+        s.faces.of.clone()
+    };
+    let before = stone(app);
+    step(
+        app,
+        "material.assign",
+        json!({ "ids": [id], "material": paint }),
+    );
+    assert_eq!(stone(app), before);
+    step(
+        app,
+        "fixture.update",
+        json!({ "id": id, "design": "plain" }),
+    );
+    let door = json!({ "wall": wall, "kind": "door", "at": 1, "design": "casement" });
+    assert_eq!(refused(app, "fixture.create", door).code, "not_allowed");
 }

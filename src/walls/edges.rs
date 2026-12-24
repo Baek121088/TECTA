@@ -227,6 +227,32 @@ struct EdgeHit {
     point: Vec3,
 }
 
+/// The edges that make one line with `item`: those that begin where another
+/// ends, level ones with level ones and upright ones with upright ones.
+fn carrying_on(
+    item: (ObjectId, WallEdge),
+    lines: &[((ObjectId, WallEdge), [Vec3; 2])],
+) -> Vec<(ObjectId, WallEdge)> {
+    let upright = |[a, b]: [Vec3; 2]| (a.y - b.y).abs() > a.xz().distance(b.xz());
+    let kind = lines.iter().find(|l| l.0 == item).map(|l| upright(l.1));
+    let mut found = vec![item];
+    let mut next = 0;
+    while let Some(&current) = found.get(next) {
+        next += 1;
+        for (_, ends) in lines.iter().filter(|l| l.0 == current) {
+            for &(other, [a, b]) in lines {
+                let meets = ends
+                    .iter()
+                    .any(|p| p.distance(a) < 2e-3 || p.distance(b) < 2e-3);
+                if meets && Some(upright([a, b])) == kind && !found.contains(&other) {
+                    found.push(other);
+                }
+            }
+        }
+    }
+    found
+}
+
 #[allow(clippy::too_many_arguments)]
 fn pick_edges(
     mouse: Res<ButtonInput<MouseButton>>,
@@ -337,6 +363,23 @@ fn pick_edges(
             point,
         }) = hit
         {
+            if keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]) && !modal {
+                // Every edge that carries on from it, over the joined walls.
+                if !toggle {
+                    selection.edges.clear();
+                }
+                let lines: Vec<_> = walls
+                    .iter()
+                    .filter_map(|(_, id, _, lines)| Some((*id, lines.filter(|l| !l.hidden)?)))
+                    .flat_map(|(id, l)| l.lines.iter().map(move |(e, s)| ((id, *e), *s)))
+                    .collect();
+                for next in carrying_on(item, &lines) {
+                    if !selection.contains(next) {
+                        selection.edges.push(next);
+                    }
+                }
+                return;
+            }
             let already_selected = selection.contains(item);
             if !already_selected {
                 if !toggle {
@@ -506,7 +549,7 @@ fn pick_edges(
     if held {
         state.drag = Some(drag);
     } else if drag.started {
-        history.record(Transaction::new("Bevel edges", edit.finish()));
+        history.record(Transaction::new("Round edges", edit.finish()));
     } else if let Some(item) = drag.remove_on_click {
         selection.edges.retain(|edge| *edge != item);
     }
@@ -593,10 +636,11 @@ fn draw_edges(
         }
         for (edge, [a, b]) in &lines.lines {
             let item = (*id, *edge);
-            let color = if state.hovered == Some(item) {
-                Color::srgb_u8(255, 255, 255)
-            } else if selection.contains(item) {
-                Color::srgb_u8(186, 186, 186)
+            // Grey would be lost on a wall.
+            let color = if selection.contains(item) {
+                Color::srgb(1.0, 0.62, 0.2)
+            } else if state.hovered == Some(item) {
+                Color::WHITE
             } else {
                 continue;
             };

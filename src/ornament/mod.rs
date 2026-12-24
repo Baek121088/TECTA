@@ -1,9 +1,8 @@
 //! Ornaments: the made parts of a building that have settings of their own,
 //! as spires, flying buttresses, rib vaults and tracery windows. One is a
-//! mass that keeps its settings, as a stair does: the Mass tool draws one
-//! (Ornament shape) and its bar edits
-//! the picked one, rebuilding the solid. A direct face edit turns it into a
-//! free mass.
+//! mass that keeps its settings, as a stair does: it comes from the asset
+//! library, and its panel edits the selected one, rebuilding the solid. A
+//! direct face edit turns it into a free mass.
 //!
 //! Every part is made of closed pieces. Pieces may run into each other
 //! (ribs at a springing, bars of tracery), as the stones they stand for are
@@ -15,6 +14,7 @@ use crate::history::{Change, History, HistoryRequest, Transaction};
 use crate::mass::{FaceRef, Mass, MassEdit, Target};
 use crate::modules::MirrorAxis;
 use crate::scene::ObjectId;
+use crate::selection::Selected;
 use crate::solid::Solid;
 use crate::walls::EditorTool;
 
@@ -23,7 +23,10 @@ mod buttress;
 mod carving;
 mod dome;
 mod french;
+pub mod joinery;
 mod kit;
+mod picture;
+pub(crate) mod place;
 mod shape;
 mod shop;
 mod skyline;
@@ -38,6 +41,7 @@ pub use buttress::FlyingButtress;
 pub use carving::{Console, Cornice, Garland};
 pub use dome::SlateDome;
 pub use french::{Dormer, FrenchWindow};
+pub(crate) use place::{Carried, Carry, carry};
 pub use shop::{Awning, ShopArch, SignBand};
 pub use skyline::{ChimneyStack, Clock};
 pub use spire::Spire;
@@ -432,11 +436,13 @@ pub(crate) fn fingerprint(mass: &Mass) -> u64 {
     hash
 }
 
-/// What the ornament row of the Mass bar asks for.
+/// What the Ornament panel asks for.
 #[derive(Clone, Copy, Debug)]
 pub enum OrnamentRequest {
     /// New settings for a part, applied live.
     Set(Entity, Ornament),
+    /// Another height or size, applied live.
+    Place(Entity, Transform),
     /// The settings are final: record the edit.
     Commit,
 }
@@ -444,8 +450,8 @@ pub enum OrnamentRequest {
 #[derive(Resource, Default)]
 pub struct OrnamentEdit {
     pub requests: Vec<OrnamentRequest>,
-    /// The part as it was before the bar's live edit began.
-    pending: Option<(Entity, ObjectId, Mass)>,
+    /// The part as it was before the panel's live edit began.
+    pending: Option<(Entity, ObjectId, Transform, Mass)>,
 }
 
 pub struct OrnamentPlugin;
@@ -453,23 +459,38 @@ pub struct OrnamentPlugin;
 impl Plugin for OrnamentPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<OrnamentEdit>()
-            .add_systems(Update, apply_requests);
+            .init_resource::<Carried>()
+            .init_resource::<place::Sliding>()
+            .add_systems(Update, apply_requests)
+            .add_systems(
+                Update,
+                (carry, place::slide).in_set(crate::walls::WallInputSystems),
+            );
     }
 }
 
-fn commit(edit: &mut OrnamentEdit, masses: &Query<(&ObjectId, &mut Mass)>, history: &mut History) {
-    if let Some((entity, id, before)) = edit.pending.take()
-        && let Ok((_, mass)) = masses.get(entity)
-        && *mass != before
+type Parts<'w, 's> = Query<'w, 's, (&'static ObjectId, &'static mut Transform, &'static mut Mass)>;
+
+fn commit(edit: &mut OrnamentEdit, masses: &Parts, history: &mut History) {
+    if let Some((entity, id, at, before)) = edit.pending.take()
+        && let Ok((_, transform, mass)) = masses.get(entity)
     {
-        history.record(Transaction::new(
-            "Edit ornament",
-            vec![Change::Mass {
+        let mut changes = Vec::new();
+        if *transform != at {
+            changes.push(Change::Transform {
+                id,
+                before: at,
+                after: *transform,
+            });
+        }
+        if *mass != before {
+            changes.push(Change::Mass {
                 id,
                 before,
                 after: mass.clone(),
-            }],
-        ));
+            });
+        }
+        history.record(Transaction::new("Edit ornament", changes));
     }
 }
 
@@ -479,32 +500,48 @@ fn apply_requests(
     tool: Res<EditorTool>,
     mut history: ResMut<History>,
     mut history_requests: MessageReader<HistoryRequest>,
-    mut masses: Query<(&ObjectId, &mut Mass)>,
+    mut masses: Parts,
+    selected: Query<(), With<Selected>>,
 ) {
     if history_requests.read().count() > 0 {
         edit.pending = None;
     }
-    if tool.is_changed() && *tool != EditorTool::Mass {
+    let left = edit
+        .pending
+        .as_ref()
+        .is_some_and(|p| *tool == EditorTool::Select && !selected.contains(p.0));
+    if tool.is_changed() || left {
         commit(&mut edit, &masses, &mut history);
     }
     for request in std::mem::take(&mut edit.requests) {
         match request {
-            OrnamentRequest::Set(entity, part) => {
+            OrnamentRequest::Set(entity, _) | OrnamentRequest::Place(entity, _) => {
                 if edit.pending.as_ref().is_some_and(|p| p.0 != entity) {
                     commit(&mut edit, &masses, &mut history);
                 }
-                let Ok((id, mut mass)) = masses.get_mut(entity) else {
+                let Ok((id, mut transform, mut mass)) = masses.get_mut(entity) else {
                     continue;
                 };
-                if mass.ornament.is_none() || mass.ornament == Some(part) {
+                if mass.ornament.is_none() {
                     continue;
                 }
                 if edit.pending.is_none() {
-                    edit.pending = Some((entity, *id, mass.clone()));
+                    edit.pending = Some((entity, *id, *transform, mass.clone()));
                 }
-                *mass = part.build(mass.level);
-                // The faces were rebuilt: keep the pick on one that exists.
-                mass_edit.picked = Some(Target::Mass(FaceRef { entity, face: 0 }));
+                match request {
+                    OrnamentRequest::Set(_, part) if mass.ornament != Some(part) => {
+                        *mass = part.build(mass.level);
+                        // The faces were rebuilt: keep the pick on one that
+                        // exists.
+                        if *tool == EditorTool::Mass {
+                            mass_edit.picked = Some(Target::Mass(FaceRef { entity, face: 0 }));
+                        }
+                    }
+                    OrnamentRequest::Place(_, to) => {
+                        transform.set_if_neq(to);
+                    }
+                    _ => {}
+                }
             }
             OrnamentRequest::Commit => commit(&mut edit, &masses, &mut history),
         }

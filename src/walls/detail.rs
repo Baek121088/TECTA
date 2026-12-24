@@ -27,7 +27,7 @@ impl Profile {
     pub fn label(self) -> &'static str {
         match self {
             Self::Square => "Square",
-            Self::Chamfer => "Chamfer",
+            Self::Chamfer => "Flat cut",
             Self::Ogee => "Ogee",
             Self::Bead => "Bead",
             Self::Cove => "Cove",
@@ -476,6 +476,27 @@ impl FaceDetail {
 impl WallDetail {
     pub fn is_empty(&self) -> bool {
         self.a.is_empty() && self.b.is_empty() && !self.coping.enabled
+    }
+
+    /// How far what covers a face stands out from it, from `foot` up: its
+    /// cladding, and the plinth if that reaches so high.
+    pub fn cover(&self, face: super::Face, foot: f32) -> f32 {
+        let own = match face {
+            super::Face::Left => &self.a,
+            super::Face::Right => &self.b,
+            _ => return 0.0,
+        };
+        let (c, plinth) = (&own.cladding, &own.baseboard);
+        let clad = if c.kind == CladdingKind::None {
+            0.0
+        } else {
+            c.relief.max(0.0)
+        };
+        if plinth.enabled && plinth.height > foot {
+            clad.max(plinth.depth)
+        } else {
+            clad
+        }
     }
 }
 

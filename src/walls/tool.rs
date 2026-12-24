@@ -9,10 +9,10 @@ use bevy::window::PrimaryWindow;
 use bevy_egui::input::EguiWantsInput;
 
 use super::{
-    SnapKind, Wall, WallAssets, WallInputSystems, build_mesh, geometry, plan_hit, plan_to_world,
-    snap_point,
+    SnapKind, Wall, WallInputSystems, build_mesh, geometry, plan_hit, plan_to_world, snap_point,
 };
 use crate::camera::{ViewportCamera, ViewportRegion};
+use crate::ghost::{Fit, GhostStage, Ghosts};
 use crate::history::{Change, History, HistoryRequest, ObjectSnapshot, Transaction};
 use crate::scene::{ObjectId, ObjectIds};
 use crate::snapping::{self, Snapping};
@@ -36,9 +36,8 @@ impl Plugin for WallToolPlugin {
                     ..default()
                 },
             )
-            .add_systems(Startup, spawn_preview)
             .add_systems(Update, draw_walls.in_set(WallInputSystems))
-            .add_systems(PostUpdate, (update_preview, draw_marker));
+            .add_systems(PostUpdate, (show_preview.before(GhostStage), draw_marker));
     }
 }
 
@@ -62,6 +61,10 @@ pub enum EditorTool {
     Array,
     /// Draw and edit parametric fence and railing paths.
     Fence,
+    /// Put materials on faces.
+    Paint,
+    /// Move the points, edges and faces of a shape.
+    Shape,
 }
 
 /// How new walls are drawn.
@@ -177,15 +180,8 @@ impl WallDraw {
     }
 }
 
-#[derive(Component)]
-struct WallPreview;
-
 #[derive(Default, Reflect, GizmoConfigGroup)]
 struct DrawGizmos;
-
-fn spawn_preview(mut commands: Commands) {
-    commands.spawn((WallPreview, Transform::default(), Visibility::Hidden));
-}
 
 #[allow(clippy::too_many_arguments)]
 fn draw_walls(
@@ -208,6 +204,7 @@ fn draw_walls(
     window: Single<&Window, With<PrimaryWindow>>,
     camera: Single<(&Camera, &GlobalTransform), With<ViewportCamera>>,
     walls: Query<(&ObjectId, &Wall)>,
+    mut ghosts: ResMut<Ghosts>,
 ) {
     // Undo/redo may remove the wall the chain continues from.
     if history_requests.read().count() > 0 || tool.is_changed() || *last_level != defaults.level {
@@ -304,6 +301,7 @@ fn draw_walls(
     let id = ids.next();
     let name = Name::new(format!("Wall {}", id.0));
     commands.spawn((name.clone(), id, wall, Transform::default()));
+    ghosts.settle("wall");
     history.record(Transaction::new(
         if wall.is_curved() {
             "Draw curved wall"
@@ -330,30 +328,35 @@ fn draw_walls(
     }
 }
 
-fn update_preview(
-    mut meshes: ResMut<Assets<Mesh>>,
-    assets: Res<WallAssets>,
+/// The wall a click would place, at its real height and thickness.
+fn show_preview(
     draw: Res<WallDraw>,
     tool: Res<EditorTool>,
     defaults: Res<WallDefaults>,
-    preview: Single<(Entity, &mut Visibility), With<WallPreview>>,
-    mut commands: Commands,
+    mut ghosts: ResMut<Ghosts>,
 ) {
-    let (entity, mut visibility) = preview.into_inner();
-    let wall = draw
-        .pending(&defaults)
-        .filter(|_| *tool == EditorTool::Wall);
-    let Some(wall) = wall.filter(geometry::is_valid) else {
-        visibility.set_if_neq(Visibility::Hidden);
+    if *tool != EditorTool::Wall {
+        return;
+    }
+    let Some(wall) = draw.pending(&defaults) else {
         return;
     };
-    let scene = [(ObjectId(0), wall)];
-    let mesh = build_mesh(geometry::mesh(&scene, 0));
-    commands.entity(entity).insert((
-        Mesh3d(meshes.add(mesh)),
-        MeshMaterial3d(assets.preview.clone()),
-    ));
-    visibility.set_if_neq(Visibility::Visible);
+    let length = wall.path_length();
+    if !geometry::is_valid(&wall) {
+        return;
+    }
+    let meets = draw
+        .hover
+        .is_some_and(|(_, kind)| matches!(kind, SnapKind::Endpoint | SnapKind::Line));
+    let fit = if meets && draw.chord_end.is_none() {
+        Fit::Snapped
+    } else {
+        Fit::Ready
+    };
+    ghosts.show_made("wall", fit, &wall, Transform::default(), || {
+        build_mesh(geometry::mesh(&[(ObjectId(0), wall)], 0))
+    });
+    ghosts.say(fit, format!("{length:.2} m  ·  {:.2} m high", wall.height));
 }
 
 /// Marks the snapped point: green on an endpoint, cyan on a wall line.

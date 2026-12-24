@@ -54,6 +54,7 @@ pub(crate) enum Action {
     Panel(Panel),
     Script,
     Shadows,
+    Grid,
     Cinematic,
     Capture,
 }
@@ -114,6 +115,27 @@ const fn note(name: &'static str, keys: &'static str) -> Entry {
     }
 }
 
+/// Starts of names in [`TABLE`] with the words other programs use.
+const OTHER_WORDS: &[(&str, &str)] = &[
+    ("Block", "mass box solid extrude inset taper loop cut bevel"),
+    ("Repeat", "array instances copies pattern"),
+    ("Round", "bevel chamfer fillet"),
+    ("Size", "scale resize"),
+    ("Move", "translate position transform gizmo"),
+    ("Rotate", "turn transform gizmo"),
+    ("3D view", "perspective camera"),
+    ("Saved groups", "modules assemblies components"),
+    ("Edit points", "mesh vertex vertices polygon shape"),
+];
+
+/// What other programs call it, so a search for that finds it too.
+fn other_words(name: &str) -> &'static str {
+    OTHER_WORDS
+        .iter()
+        .find(|(start, _)| name.starts_with(start))
+        .map_or("", |(_, words)| words)
+}
+
 const TABLE: &[(&str, &[Entry])] = {
     use Action as A;
     &[
@@ -133,11 +155,17 @@ const TABLE: &[(&str, &[Entry])] = {
                     "U",
                     A::Tool(EditorTool::RoofPart),
                 ),
-                own("Mass: blocks and shapes", "M", A::Tool(EditorTool::Mass)),
+                own("Block: solid shapes", "M", A::Tool(EditorTool::Mass)),
                 does("Stair", "S", A::Stair),
                 own("Fence and railing", "P", A::Tool(EditorTool::Fence)),
-                own("Edge bevels", "B", A::Tool(EditorTool::Edge)),
-                own("Array: repeat", "T", A::Tool(EditorTool::Array)),
+                does("Paint materials on faces", "C", A::Tool(EditorTool::Paint)),
+                does(
+                    "Edit points, edges and faces",
+                    "D",
+                    A::Tool(EditorTool::Shape),
+                ),
+                own("Rounded edges", "B", A::Tool(EditorTool::Edge)),
+                own("Repeat", "T", A::Tool(EditorTool::Array)),
                 note("Choose the kind in the current tool", "1 – 6"),
                 note("End or cancel", "Esc"),
             ],
@@ -147,8 +175,8 @@ const TABLE: &[(&str, &[Entry])] = {
             &[
                 own("Move", "W", A::Gizmo(GizmoMode::Translate)),
                 own("Rotate", "E", A::Gizmo(GizmoMode::Rotate)),
-                own("Scale", "R", A::Gizmo(GizmoMode::Scale)),
-                does("World or local axes", "X", A::Space),
+                own("Size", "R", A::Gizmo(GizmoMode::Scale)),
+                does("The world's directions or the object's own", "X", A::Space),
                 does("Snap to surfaces", "V", A::SurfaceSnap),
                 note("Smaller or larger snap step", "[  ]"),
                 note("Move without snapping", "Hold Ctrl"),
@@ -210,13 +238,14 @@ const TABLE: &[(&str, &[Entry])] = {
                 note("Look around, fly with W A S D", "Right mouse"),
                 own("Frame selection", "F", A::Focus),
                 does("Frame everything", "Home", A::FocusAll),
-                own("Perspective", "Alt+G", A::View(ViewMode::Perspective)),
+                own("3D view", "Alt+G", A::View(ViewMode::Perspective)),
                 own("Top", "Alt+J", A::View(ViewMode::Top)),
                 own("Front", "Alt+H", A::View(ViewMode::Front)),
                 own("Right", "Alt+K", A::View(ViewMode::Right)),
                 note("Floor up, floor down", "Page Up / Page Down"),
                 does("Show or hide floors above", "Shift+V", A::FloorsAbove),
-                does("Shadows", "Shift+S", A::Shadows),
+                does("Light and shadow, or flat", "Shift+S", A::Shadows),
+                does("Construction grid", "Shift+G", A::Grid),
                 does("Cinematic look", "F10", A::Cinematic),
                 does("Capture picture", "F9", A::Capture),
             ],
@@ -235,7 +264,7 @@ const TABLE: &[(&str, &[Entry])] = {
                 ),
                 does("Building view", "Ctrl+Shift+B", A::Panel(Panel::Building)),
                 does("Placement", "Ctrl+Shift+P", A::Panel(Panel::Placement)),
-                does("Modules", "Ctrl+Shift+M", A::Panel(Panel::Modules)),
+                does("Saved groups", "Ctrl+Shift+M", A::Panel(Panel::Modules)),
                 does("Inspector", "F4", A::Inspector),
                 does("Details", "F6", A::Tab(Page::Details)),
                 does("Look", "F7", A::Tab(Page::Look)),
@@ -285,6 +314,7 @@ fn key_code(name: &str) -> Option<KeyCode> {
         "A" => KeyA,
         "B" => KeyB,
         "C" => KeyC,
+        "D" => KeyD,
         "F" => KeyF,
         "G" => KeyG,
         "H" => KeyH,
@@ -400,6 +430,20 @@ pub(super) fn waiting(actions: Res<Actions>) -> bool {
 }
 
 fn perform(world: &mut World, action: Action) {
+    // While a shape is edited these mean its points, edges or faces.
+    if *world.resource::<EditorTool>() == EditorTool::Shape {
+        use crate::shape::Choice;
+        let choice = match action {
+            Action::SelectAll => Some(Choice::All),
+            Action::SelectInverse => Some(Choice::Others),
+            Action::SelectNone => Some(Choice::Nothing),
+            _ => None,
+        };
+        if let Some(choice) = choice {
+            crate::shape::pick(world, choice);
+            return;
+        }
+    }
     match action {
         Action::Help => {
             let mut actions = world.resource_mut::<Actions>();
@@ -506,11 +550,7 @@ fn perform(world: &mut World, action: Action) {
         }
         Action::Inspector => {
             let mut layout = world.resource_mut::<WorkspaceLayout>();
-            layout.hide_inspector = !layout.hide_inspector;
-            if !layout.hide_inspector && layout.hide_scene && layout.hide_details {
-                layout.hide_scene = false;
-                layout.hide_details = false;
-            }
+            layout.toggle_inspector();
         }
         Action::Tab(page) => {
             let mut layout = world.resource_mut::<WorkspaceLayout>();
@@ -519,7 +559,7 @@ fn perform(world: &mut World, action: Action) {
                 Page::Look => DockTab::Look,
                 Page::Output => DockTab::Output,
             };
-            layout.hide_inspector = false;
+            layout.show_inspector();
             layout.hide_details = false;
             world.resource_mut::<crate::surfaces::SurfacePanel>().open = false;
         }
@@ -532,9 +572,18 @@ fn perform(world: &mut World, action: Action) {
             let mut display = world.resource_mut::<crate::rendering::DisplaySettings>();
             display.shadows = !display.shadows;
         }
+        Action::Grid => {
+            let mut grid = world.resource_mut::<crate::grid::GridView>();
+            grid.shown = !grid.shown;
+        }
         Action::Cinematic => {
+            let mut display = *world.resource::<crate::rendering::DisplaySettings>();
             let mut look = world.resource_mut::<crate::look::Look>();
-            look.enabled = !look.enabled;
+            let on = !look.shown(Some(&display));
+            look.show(on, &mut display);
+            world
+                .resource_mut::<crate::rendering::DisplaySettings>()
+                .set_if_neq(display);
         }
         Action::Capture => world.resource_mut::<crate::look::Capture>().requested = true,
     }
@@ -553,7 +602,7 @@ fn choose(world: &mut World, tool: EditorTool) {
     if next == EditorTool::Roof {
         let mut layout = world.resource_mut::<WorkspaceLayout>();
         layout.tab = DockTab::Details;
-        layout.hide_inspector = false;
+        layout.show_inspector();
     }
 }
 
@@ -565,7 +614,6 @@ fn toggle(world: &mut World, panel: Panel) {
         Panel::Surfaces => {
             flip(&mut world.resource_mut::<crate::surfaces::SurfacePanel>().open);
             if world.resource::<crate::surfaces::SurfacePanel>().open {
-                world.resource_mut::<WorkspaceLayout>().hide_inspector = false;
                 if *world.resource::<EditorTool>() == EditorTool::Roof {
                     world.insert_resource(EditorTool::Select);
                 }
@@ -782,6 +830,7 @@ fn paste(world: &mut World) {
         }
         copies.push(s);
     }
+    crate::copies::rebind(&mut copies, &remap);
     if copies.is_empty() {
         return;
     }
@@ -974,6 +1023,7 @@ pub(super) fn list(
         .show(ctx, |ui| {
             let field = ui.add(
                 egui::TextEdit::singleline(&mut actions.search)
+                    .margin(egui::Margin::symmetric(8, 5))
                     .hint_text("What do you want to do?")
                     .desired_width(f32::INFINITY),
             );
@@ -984,7 +1034,7 @@ pub(super) fn list(
             let search = actions.search.trim().to_lowercase();
             let fits = |group: &str, e: &Entry| {
                 search.split_whitespace().all(|word| {
-                    [e.name, e.keys, group]
+                    [e.name, e.keys, group, other_words(e.name)]
                         .iter()
                         .any(|text| text.to_lowercase().contains(word))
                 })
@@ -1039,7 +1089,7 @@ pub(super) fn guide(ui: &mut egui::Ui, actions: &mut Actions) {
                 Action::Tool(EditorTool::Opening),
             ),
             ("3  Put a roof on", Action::Tool(EditorTool::Roof)),
-            ("4  Drag on materials", Action::Panel(Panel::Materials)),
+            ("4  Paint on materials", Action::Tool(EditorTool::Paint)),
             ("5  Add furniture", Action::Panel(Panel::Library)),
             ("6  Set the light", Action::Tab(Page::Look)),
         ] {
@@ -1067,6 +1117,15 @@ pub(super) fn guide(ui: &mut egui::Ui, actions: &mut Actions) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_of_other_programs_lead_to_an_action() {
+        for (start, words) in OTHER_WORDS {
+            let named = |e: &&Entry| e.name.starts_with(start) && e.action.is_some();
+            let entry = entries().find(named);
+            assert_eq!(entry.map(|e| other_words(e.name)), Some(*words), "{start}");
+        }
+    }
 
     #[test]
     fn every_shortcut_is_readable_and_used_once() {

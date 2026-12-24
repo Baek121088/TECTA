@@ -12,6 +12,7 @@ pub mod guides;
 pub(crate) mod ui;
 
 use bevy::anti_alias::smaa::{Smaa, SmaaPreset};
+use bevy::camera::visibility::VisibilitySystems;
 use bevy::camera::{CameraUpdateSystems, Exposure, Hdr, Viewport};
 use bevy::core_pipeline::prepass::DepthPrepass;
 use bevy::core_pipeline::tonemapping::Tonemapping;
@@ -74,6 +75,10 @@ impl Plugin for CamerasPlugin {
                         .after(crate::lighting::hdri::apply_hdri_environment)
                         .after(crate::camera::fit_viewport_camera)
                         .before(CameraUpdateSystems),
+                    lend_view
+                        .after(TransformSystems::Propagate)
+                        .after(CameraUpdateSystems)
+                        .before(VisibilitySystems::UpdateFrusta),
                     draw_camera_gizmos.after(TransformSystems::Propagate),
                 ),
             );
@@ -160,14 +165,14 @@ impl CameraAspect {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Free => "Viewport",
+            Self::Free => "View",
             Self::Wide16x9 => "16:9",
             Self::Scope239 => "2.39:1",
             Self::Cinema185 => "1.85:1",
             Self::Classic4x3 => "4:3",
             Self::Square1x1 => "1:1",
             Self::Portrait4x5 => "4:5",
-            Self::Sensor => "Sensor gate",
+            Self::Sensor => "Frame shape",
             Self::Custom(_) => "Custom",
         }
     }
@@ -648,24 +653,28 @@ fn sync_camera_preview(
     mut runtime: Local<PreviewRuntime>,
     look: Res<Look>,
     hdri: Res<HdriEnvironment>,
-    view: Res<State<ViewMode>>,
+    (view, display): (
+        Res<State<ViewMode>>,
+        Option<Res<crate::rendering::DisplaySettings>>,
+    ),
     safe_viewport: Option<Res<SafeViewport>>,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
     mut editor_cam: Query<
         (
             Entity,
             &mut Camera,
-            Option<&Exposure>,
-            Option<&Tonemapping>,
-            Option<&ColorGrading>,
-            Option<&Skybox>,
-            Option<&GeneratedEnvironmentMapLight>,
+            Option<Ref<Exposure>>,
+            Option<Ref<Tonemapping>>,
+            Option<Ref<ColorGrading>>,
+            Option<Ref<Skybox>>,
+            Option<Ref<GeneratedEnvironmentMapLight>>,
             Option<&LiquidGlassTarget>,
+            Has<AtmosphereSettings>,
         ),
         (With<ViewportCamera>, Without<SceneCamera>),
     >,
     mut placed: Query<
-        (Entity, &ObjectId, &SceneCamera, &mut Camera),
+        (Entity, &ObjectId, Ref<SceneCamera>, &mut Camera),
         (With<Camera3d>, Without<ViewportCamera>),
     >,
 ) {
@@ -699,22 +708,50 @@ fn sync_camera_preview(
         None::<Skybox>,
         None::<GeneratedEnvironmentMapLight>,
     );
-    if let Ok((e_ent, mut e_cam, exp, tone, grade, sky, gen_env, has_glass)) =
+    let lit = display.as_ref().is_none_or(|d| d.shadows);
+    let hdri_on = hdri.enabled && lit;
+    let mut fresh = look.is_changed()
+        || hdri.is_changed()
+        || view.is_changed()
+        || display.as_ref().is_some_and(|d| d.is_changed());
+    let cinematic = look.enabled && lit && *view.get() == ViewMode::Perspective;
+    if let Ok((e_ent, mut e_cam, exp, tone, grade, sky, gen_env, has_glass, has_sky)) =
         editor_cam.single_mut()
     {
         if let Some(exp) = exp {
+            fresh |= exp.is_changed();
             editor_look.0 = *exp;
         }
         if let Some(tone) = tone {
+            fresh |= tone.is_changed();
             editor_look.1 = *tone;
         }
         if let Some(grade) = grade {
-            editor_look.2 = grade.clone();
+            fresh |= grade.is_changed();
+            editor_look.2 = (*grade).clone();
         }
-        editor_look.3 = sky.cloned();
-        editor_look.4 = gen_env.cloned();
+        if let Some(sky) = sky {
+            fresh |= sky.is_changed();
+            editor_look.3 = Some((*sky).clone());
+        }
+        if let Some(light) = gen_env {
+            fresh |= light.is_changed();
+            editor_look.4 = Some((*light).clone());
+        }
 
         let blocks_editor = preview.blocks_editor_camera();
+        // All cameras take the light of the sky from the first one that has
+        // a sky, and one that is not drawn has an empty one: no light.
+        if blocks_editor && has_sky {
+            commands
+                .entity(e_ent)
+                .remove::<(AtmosphereSettings, AtmosphereEnvironmentMapLight)>();
+        } else if !blocks_editor && !has_sky && cinematic && !hdri_on {
+            commands.entity(e_ent).insert((
+                AtmosphereSettings::default(),
+                AtmosphereEnvironmentMapLight::default(),
+            ));
+        }
         if blocks_editor {
             if e_cam.is_active {
                 e_cam.is_active = false;
@@ -785,65 +822,53 @@ fn sync_camera_preview(
             }
         }
 
-        // Apply per-camera DepthOfField.
-        if scene_cam.depth_of_field {
-            commands
-                .entity(e)
-                .insert((DepthPrepass, scene_cam.to_depth_of_field()));
-        } else {
-            commands.entity(e).remove::<DepthOfField>();
-        }
-
-        // Mirror exposure, tonemapping, grading, atmosphere/HDRI so preview matches the scene.
-        let mut ent = commands.entity(e);
-        ent.insert((editor_look.0, editor_look.1, editor_look.2));
-        let cinematic = look.enabled && *view.get() == ViewMode::Perspective;
-        if cinematic {
-            ent.insert((
-                Hdr,
-                Msaa::Off,
-                Smaa {
-                    preset: SmaaPreset::High,
-                },
-            ));
-            if look.bloom > 0.0 {
-                ent.insert(Bloom {
-                    intensity: look.bloom,
-                    ..Bloom::NATURAL
-                });
-            } else {
-                ent.remove::<Bloom>();
-            }
-            if !hdri.enabled {
+        // Inserting the sky's light works it out anew, so this waits until
+        // there is something new to show.
+        if fresh || mode_changed || scene_cam.is_changed() {
+            let mut ent = commands.entity(e);
+            ent.insert((editor_look.0, editor_look.1, editor_look.2));
+            if cinematic {
                 ent.insert((
-                    AtmosphereSettings::default(),
-                    AtmosphereEnvironmentMapLight::default(),
+                    Hdr,
+                    Msaa::Off,
+                    Smaa {
+                        preset: SmaaPreset::High,
+                    },
                 ));
+                crate::look::effects(&mut ent, &look);
+                if hdri_on {
+                    ent.remove::<(AtmosphereSettings, AtmosphereEnvironmentMapLight)>();
+                } else {
+                    ent.insert_if_new((
+                        AtmosphereSettings::default(),
+                        AtmosphereEnvironmentMapLight::default(),
+                    ));
+                }
             } else {
-                ent.remove::<(AtmosphereSettings, AtmosphereEnvironmentMapLight)>();
+                crate::look::plain(&mut ent);
+                ent.remove::<(Hdr, Smaa, AtmosphereSettings, AtmosphereEnvironmentMapLight)>()
+                    .insert(Msaa::Sample4);
             }
-        } else {
-            ent.remove::<(
-                Hdr,
-                Smaa,
-                Bloom,
-                AtmosphereSettings,
-                AtmosphereEnvironmentMapLight,
-            )>()
-            .insert(Msaa::Sample4);
-        }
-
-        if hdri.enabled {
-            if let Some(sky) = editor_look.3 {
-                ent.insert(sky);
+            if scene_cam.depth_of_field {
+                ent.insert((DepthPrepass, scene_cam.to_depth_of_field()));
+            } else {
+                ent.remove::<DepthOfField>();
+            }
+            if hdri_on {
+                if let Some(sky) = editor_look.3 {
+                    ent.insert(sky);
+                } else {
+                    ent.remove::<Skybox>();
+                }
+                if let Some(gen_env) = editor_look.4 {
+                    ent.insert(gen_env);
+                }
             } else {
                 ent.remove::<Skybox>();
+                if !cinematic {
+                    ent.remove::<(GeneratedEnvironmentMapLight, EnvironmentMapLight)>();
+                }
             }
-            if let Some(gen_env) = editor_look.4 {
-                ent.insert(gen_env);
-            }
-        } else if mode_changed || hdri.is_changed() {
-            ent.remove::<(Skybox, GeneratedEnvironmentMapLight, EnvironmentMapLight)>();
         }
     }
 
@@ -851,7 +876,41 @@ fn sync_camera_preview(
     runtime.last_mode = mode;
 }
 
+/// While a placed camera fills the viewport, the paused editor camera sees
+/// what it sees: every tool asks the editor camera what is under the pointer.
+/// Only the values worked out each frame are lent. The editor camera's own
+/// `Transform` and `Projection` stay as they are, and count again afterwards.
+#[allow(clippy::type_complexity)]
+pub(crate) fn lend_view(
+    preview: Res<CameraPreview>,
+    mut lent: Local<bool>,
+    mut editor: Query<
+        (&Transform, &Projection, &mut GlobalTransform, &mut Camera),
+        (With<ViewportCamera>, Without<SceneCamera>),
+    >,
+    placed: Query<(&ObjectId, &GlobalTransform, &Camera), With<SceneCamera>>,
+) {
+    let Ok((own, projection, mut view, mut camera)) = editor.single_mut() else {
+        return;
+    };
+    let shown = preview
+        .active
+        .filter(|_| preview.blocks_editor_camera())
+        .and_then(|id| placed.iter().find(|(other, ..)| **other == id));
+    let (to, clip) = match shown {
+        Some((_, to, shown)) => (*to, shown.computed.clip_from_view),
+        None if *lent => (GlobalTransform::from(*own), projection.get_clip_from_view()),
+        None => return,
+    };
+    *lent = shown.is_some();
+    view.set_if_neq(to);
+    if camera.computed.clip_from_view != clip {
+        camera.computed.clip_from_view = clip;
+    }
+}
+
 fn clear_preview_components(commands: &mut Commands, entity: Entity) {
+    crate::look::plain(&mut commands.entity(entity));
     commands.entity(entity).remove::<(
         LiquidGlassTarget,
         DepthOfField,
@@ -949,6 +1008,7 @@ mod tests {
     };
     use super::*;
     use crate::history::{EditRequest, HistoryPlugin, HistoryRequest};
+    use bevy::camera::CameraProjection;
     use bevy::state::app::StatesPlugin;
     use bevy_egui::egui::{Rect, pos2};
 
@@ -1049,6 +1109,139 @@ mod tests {
                     .chain(),
             );
         app
+    }
+
+    #[test]
+    fn only_a_camera_that_is_drawn_has_a_sky() {
+        let mut app = camera_test_app();
+        app.init_resource::<Assets<bevy::light::atmosphere::ScatteringMedium>>()
+            .add_systems(Update, crate::look::apply_look.before(sync_camera_preview));
+        let editor = app
+            .world_mut()
+            .spawn((
+                ViewportCamera,
+                Camera3d::default(),
+                Exposure::default(),
+                Tonemapping::default(),
+                ColorGrading::default(),
+            ))
+            .id();
+        let id = app.world_mut().resource_mut::<ObjectIds>().next();
+        let placed = app.world_mut().spawn((id, SceneCamera::default())).id();
+        let skies = |app: &App| {
+            [editor, placed].map(|e| app.world().get::<AtmosphereSettings>(e).is_some())
+        };
+        app.update();
+        app.world_mut().write_message(SwitchCameraRequest(Some(id)));
+        app.update();
+        app.update();
+        // The look comes on while the placed camera fills the viewport.
+        app.world_mut().resource_mut::<Look>().enabled = true;
+        app.update();
+        app.update();
+        assert_eq!(skies(&app), [false, true]);
+        // Back in the editor's own view.
+        app.world_mut().write_message(SwitchCameraRequest(None));
+        app.update();
+        app.update();
+        assert_eq!(skies(&app), [true, false]);
+        app.world_mut().resource_mut::<Look>().enabled = false;
+        app.update();
+        app.update();
+        assert_eq!(skies(&app), [false, false]);
+    }
+
+    #[test]
+    fn tools_point_through_the_camera_that_is_shown() {
+        let mut app = camera_test_app();
+        app.add_plugins(TransformPlugin)
+            .add_systems(PostUpdate, lend_view.after(TransformSystems::Propagate));
+        // What the renderer works out for a camera of this lens.
+        let camera = |projection: &PerspectiveProjection| {
+            let mut camera = Camera::default();
+            camera.computed.target_info = Some(bevy::camera::RenderTargetInfo {
+                physical_size: UVec2::new(1600, 900),
+                scale_factor: 1.0,
+            });
+            camera.computed.clip_from_view = projection.get_clip_from_view();
+            camera
+        };
+        let wide = PerspectiveProjection {
+            fov: 1.0,
+            aspect_ratio: 16.0 / 9.0,
+            ..default()
+        };
+        let own = Transform::from_xyz(8.0, 5.0, 11.0).looking_at(Vec3::ZERO, Vec3::Y);
+        let editor = app
+            .world_mut()
+            .spawn((
+                ViewportCamera,
+                Camera3d::default(),
+                camera(&wide),
+                Projection::Perspective(wide.clone()),
+                own,
+            ))
+            .id();
+        let id = app.world_mut().resource_mut::<ObjectIds>().next();
+        let lens = SceneCamera::default();
+        let from = Transform::from_xyz(-6.0, 1.5, 2.0).looking_at(Vec3::Y, Vec3::Y);
+        let placed = app.world_mut().spawn((id, from, lens)).id();
+        app.update();
+        let seen = camera(&PerspectiveProjection {
+            aspect_ratio: 16.0 / 9.0,
+            ..lens.to_perspective_projection()
+        });
+        app.world_mut().entity_mut(placed).insert(seen);
+        app.update();
+
+        let rays = |app: &App, entity: Entity| {
+            let camera = app.world().get::<Camera>(entity).unwrap();
+            let view = app.world().get::<GlobalTransform>(entity).unwrap();
+            [(800.0, 450.0), (120.0, 90.0), (1500.0, 700.0)].map(|(x, y)| {
+                let ray = camera.viewport_to_world(view, Vec2::new(x, y)).unwrap();
+                (ray.origin, *ray.direction)
+            })
+        };
+        let same = |a: [(Vec3, Vec3); 3], b: [(Vec3, Vec3); 3]| {
+            a.iter()
+                .zip(b)
+                .all(|(a, b)| a.0.distance(b.0) < 1e-4 && a.1.distance(b.1) < 1e-4)
+        };
+        let before = rays(&app, editor);
+        assert!(!same(before, rays(&app, placed)));
+
+        app.world_mut().write_message(SwitchCameraRequest(Some(id)));
+        app.update();
+        assert!(same(rays(&app, editor), rays(&app, placed)));
+        // It follows the camera, also while the editor's own is moved.
+        app.world_mut()
+            .get_mut::<Transform>(placed)
+            .unwrap()
+            .translation
+            .y += 2.0;
+        app.world_mut()
+            .get_mut::<Transform>(editor)
+            .unwrap()
+            .translation
+            .y += 3.0;
+        app.update();
+        assert!(same(rays(&app, editor), rays(&app, placed)));
+
+        // In a corner it leaves the editor's view alone, and so does leaving.
+        app.world_mut()
+            .get_mut::<Transform>(editor)
+            .unwrap()
+            .translation = own.translation;
+        app.world_mut().resource_mut::<CameraPreview>().mode = PreviewMode::PictureInPicture;
+        app.update();
+        assert!(same(rays(&app, editor), before));
+        app.world_mut().resource_mut::<CameraPreview>().mode = PreviewMode::Viewport;
+        app.update();
+        assert!(!same(rays(&app, editor), before));
+        app.world_mut().write_message(SwitchCameraRequest(None));
+        app.update();
+        assert!(same(rays(&app, editor), before));
+        assert_eq!(*app.world().get::<Transform>(editor).unwrap(), own);
     }
 
     #[test]

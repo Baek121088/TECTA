@@ -15,9 +15,11 @@ mod cameras;
 mod cloth;
 mod commands;
 mod connection;
+mod copies;
 mod dialog;
 mod export;
 mod file_output;
+mod ghost;
 mod gizmo;
 mod glass;
 mod grid;
@@ -31,6 +33,7 @@ mod materials;
 mod modules;
 mod navigation;
 mod ornament;
+mod paint;
 mod paths;
 mod placement;
 mod preview;
@@ -39,16 +42,20 @@ mod rendering;
 mod scene;
 mod script;
 mod selection;
+mod shape;
 mod snapping;
 mod solid;
 mod stairs;
 mod surfaces;
+mod textures;
+mod update;
 mod uv;
 mod validation;
 mod views;
 mod walls;
 mod workspace;
 
+use bevy::input::mouse::AccumulatedMouseScroll;
 use bevy::prelude::*;
 use bevy::window::WindowResolution;
 use bevy::winit::{UpdateMode, WinitSettings};
@@ -87,9 +94,10 @@ fn main() {
     // Input still updates at once; otherwise draw at 60 Hz, or 20 Hz in
     // the background. Simulations advance by elapsed time either way.
     .insert_resource(WinitSettings {
-        focused_mode: UpdateMode::reactive(Duration::from_secs_f64(1.0 / 60.0)),
+        focused_mode: at_rest(),
         unfocused_mode: UpdateMode::reactive_low_power(Duration::from_secs_f64(1.0 / 20.0)),
     })
+    .add_systems(Last, pace)
     .add_plugins(EguiPlugin::default())
     .add_plugins(app_icon::AppIconPlugin)
     .add_plugins(project::ProjectPlugin)
@@ -114,6 +122,7 @@ fn main() {
         library::LibraryPlugin,
         uv::UvPlugin,
         materials::MaterialsPlugin,
+        (paint::PaintPlugin, shape::ShapePlugin),
         look::LookPlugin,
         lighting::LightingPlugin,
         cameras::CamerasPlugin,
@@ -131,14 +140,45 @@ fn main() {
         stairs::StairsPlugin,
         ornament::OrnamentPlugin,
         cloth::ClothPlugin,
+        ghost::GhostPlugin,
         modules::ModulesPlugin,
         validation::ValidationPlugin,
         commands::CommandsPlugin,
         connection::ConnectionPlugin,
         script::ScriptPlugin,
+        update::UpdatePlugin,
     ));
     if let Some(path) = launch {
         project::open_at_start(&mut app, path);
     }
     app.run();
+    update::start_next();
+}
+
+/// How often the picture is drawn while nothing is being moved.
+fn at_rest() -> UpdateMode {
+    UpdateMode::reactive(Duration::from_secs_f64(1.0 / 60.0))
+}
+
+/// Draws as often as the monitor shows a picture while the view is turned or
+/// something is dragged, and for a moment after.
+fn pace(
+    buttons: Res<ButtonInput<MouseButton>>,
+    scroll: Res<AccumulatedMouseScroll>,
+    time: Res<Time<Real>>,
+    mut until: Local<f32>,
+    mut settings: ResMut<WinitSettings>,
+) {
+    let now = time.elapsed_secs();
+    if buttons.get_pressed().next().is_some() || scroll.delta != Vec2::ZERO {
+        *until = now + 0.4;
+    }
+    let mode = if now < *until {
+        UpdateMode::Continuous
+    } else {
+        at_rest()
+    };
+    if settings.focused_mode != mode {
+        settings.focused_mode = mode;
+    }
 }

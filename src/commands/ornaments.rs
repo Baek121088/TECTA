@@ -1,5 +1,5 @@
-//! Ornaments: parts with settings of their own, drawn and edited with the
-//! Mass tool. Everything here goes by the parts' own tables, so a new kind
+//! Ornaments: parts with settings of their own, as the asset library has
+//! them. Everything here goes by the parts' own tables, so a new kind
 //! or setting needs no change.
 
 use bevy::prelude::*;
@@ -13,7 +13,6 @@ use crate::history::{Change, ObjectSnapshot};
 use crate::mass::Mass;
 use crate::ornament::{Kind, Ornament, OrnamentKind};
 use crate::scene::{ObjectId, ObjectIds};
-use crate::workspace::ornament_lift;
 
 fn kind_of(name: &str) -> Result<OrnamentKind, Error> {
     OrnamentKind::ALL
@@ -40,12 +39,14 @@ fn setting_json(kind: Kind, value: f32) -> Value {
 }
 
 fn settings_json(part: &Ornament) -> Value {
-    let settings: Map<String, Value> = part
-        .kind()
-        .params()
+    numbers_json(part.kind().params(), &part.numbers())
+}
+
+pub(super) fn numbers_json(params: &[crate::ornament::Param], numbers: &[f32]) -> Value {
+    let settings: Map<String, Value> = params
         .iter()
-        .zip(part.numbers())
-        .map(|(p, v)| (p.key.to_owned(), setting_json(p.kind, v)))
+        .zip(numbers)
+        .map(|(p, v)| (p.key.to_owned(), setting_json(p.kind, *v)))
         .collect();
     settings.into()
 }
@@ -66,15 +67,27 @@ fn set_settings(part: &mut Ornament, args: &Args) -> Result<(), Error> {
     let Some(settings) = args.object("settings") else {
         return Ok(());
     };
-    let kind = part.kind();
+    let mut numbers = part.numbers();
+    read_settings(part.kind().params(), &mut numbers, settings)?;
+    *part = Ornament::from_numbers(part.kind(), &numbers);
+    Ok(())
+}
+
+/// Puts named settings among the `numbers` of a part.
+pub(super) fn read_settings(
+    params: &[crate::ornament::Param],
+    numbers: &mut [f32],
+    settings: &Map<String, Value>,
+) -> Result<(), Error> {
     for (key, value) in settings {
         let name = format!("settings.{key}");
-        let Some(p) = kind.params().iter().find(|p| p.key == key) else {
-            let keys: Vec<&str> = kind.params().iter().map(|p| p.key).collect();
+        let Some(i) = params.iter().position(|p| p.key == key) else {
+            let keys: Vec<&str> = params.iter().map(|p| p.key).collect();
             return Err(Error::new("unknown_param", format!("No setting {key}"))
                 .param(name)
                 .allowed(json!(keys)));
         };
+        let p = &params[i];
         let bad = |wanted: String| {
             Error::new("invalid_value", format!("{key} must be {wanted}")).param(name.clone())
         };
@@ -96,7 +109,7 @@ fn set_settings(part: &mut Ornament, args: &Args) -> Result<(), Error> {
                 v
             }
         };
-        part.set(key, number);
+        numbers[i] = number;
     }
     Ok(())
 }
@@ -117,7 +130,12 @@ fn create(ctx: &mut Ctx, args: &Args) -> Result<Outcome, Error> {
     }
     set_settings(&mut part, args)?;
     let mass = part.build(level.id);
-    let lift = args.num("lift").unwrap_or_else(|| ornament_lift(kind));
+    let lift = args.num("lift").unwrap_or_else(|| kind.lift());
+    let (materials, added) = ctx
+        .world
+        .resource_mut::<crate::materials::MaterialLibrary>()
+        .noting(|lib| crate::ornament::place::materials(kind, lib));
+    added.into_iter().for_each(|c| ctx.applied(c));
     let id = ctx.world.resource_mut::<ObjectIds>().next();
     ctx.label(format!("Draw {}", kind.label().to_lowercase()));
     ctx.apply(Change::Create(vec![ObjectSnapshot {
@@ -126,6 +144,7 @@ fn create(ctx: &mut Ctx, args: &Args) -> Result<Outcome, Error> {
         transform: Transform::from_xyz(foot.x, level.elevation + lift, foot.y)
             .with_rotation(Quat::from_rotation_y(turn)),
         mass: Some(mass),
+        materials: Some(materials),
         ..default()
     }]));
     let e = entity(ctx.world, id.0, "id")?;
@@ -199,7 +218,7 @@ fn kinds(_: &mut Ctx, _: &Args) -> Result<Outcome, Error> {
             json!({
                 "kind": kind.key().to_lowercase(),
                 "label": kind.label(),
-                "lift": num(ornament_lift(kind)),
+                "lift": num(kind.lift()),
                 "settings": settings,
             })
         })
@@ -217,7 +236,7 @@ pub(super) const COMMANDS: &[Command] = &[
     },
     Command {
         name: "ornament.create",
-        description: "Place an ornament (see ornament.kinds) as the Mass tool draws it. Its second \
+        description: "Place an ornament (see ornament.kinds). Its second \
             material, where it has one, is material.assign slot secondary.",
         params: &[
             Param::required("kind", Type::Text, "From ornament.kinds"),

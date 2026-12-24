@@ -16,7 +16,6 @@ use bevy_egui::egui::{self, RichText};
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass};
 
 use crate::array::MAX_COPIES;
-use crate::glass::{GlassKind, GlassSurfaces};
 use crate::history::{self, Change, History, ObjectSnapshot, SnapshotItem, Transaction};
 use crate::levels::Levels;
 use crate::look::Capture;
@@ -466,6 +465,7 @@ fn instantiate_one(
         }
         out.push(copy);
     }
+    crate::copies::rebind(&mut out, &remap);
     out
 }
 
@@ -683,7 +683,7 @@ impl AssemblyLibrary {
         self.next_id = id.0 + 1;
         let name = name.into();
         let name = if name.trim().is_empty() {
-            format!("Module {}", id.0)
+            format!("Saved group {}", id.0)
         } else {
             name.trim().to_owned()
         };
@@ -803,7 +803,7 @@ fn array_fields(ui: &mut egui::Ui, array: &mut SmartArray) -> bool {
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("Plane offset");
+                ui.label("Distance from surface");
                 let r = ui.add(
                     egui::DragValue::new(&mut array.mirror_offset)
                         .range(-200.0..=200.0)
@@ -824,7 +824,6 @@ fn modules_panel(
     mut lib: ResMut<AssemblyLibrary>,
     levels: Res<Levels>,
     capture: Res<Capture>,
-    mut glass: ResMut<GlassSurfaces>,
     mut commands: Commands,
     (mut history, mut ids, mut counter, mut open_edit): (
         ResMut<History>,
@@ -848,7 +847,6 @@ fn modules_panel(
         return Ok(());
     }
     let egui_ctx = ctx.ctx_mut()?;
-    let mut open = !crate::workspace::chrome::take_evicted(egui_ctx, "Modules & Arrays");
 
     let roots = history::selected_roots(&selected, &parents);
     let selected_array_id = arrays
@@ -869,7 +867,7 @@ fn modules_panel(
             && *cur != before
         {
             history.record(Transaction::new(
-                "Edit array",
+                "Edit repeat",
                 vec![Change::SmartArray {
                     id: active_id,
                     before,
@@ -887,110 +885,100 @@ fn modules_panel(
     let mut dissolve_array: Option<(Entity, ObjectId)> = None;
     let mut array_edit: Option<(ObjectId, SmartArray, SmartArray, bool)> = None;
 
-    let frame = crate::workspace::chrome::safe_window(egui_ctx, "Modules & Arrays", 334.0, true)
-        .frame(crate::workspace::chrome::glass_window_frame())
-        .open(&mut open)
-        .default_width(304.0)
-        .resizable(false)
-        .show(egui_ctx, |ui| {
-            // 1. Editable Parametric Arrays
-            ui.strong("Editable arrays");
-            ui.weak("Create live linear, vertical, or mirrored arrays from selection.");
-            ui.add_enabled_ui(!roots.is_empty(), |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for kind in RepetitionKind::ALL {
-                        if ui.button(format!("+ {}", kind.label())).clicked() {
-                            create_array_kind = Some(kind);
-                        }
+    crate::workspace::docks::drawer(egui_ctx, "modules_arrays", true, |ui| {
+        // 1. Editable Parametric Arrays
+        ui.strong("Repeats");
+        ui.weak("Repeat the selection in a row, upwards or mirrored.");
+        ui.add_enabled_ui(!roots.is_empty(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for kind in RepetitionKind::ALL {
+                    if ui.button(format!("+ {}", kind.label())).clicked() {
+                        create_array_kind = Some(kind);
                     }
-                });
-            });
-
-            if let Some(target_id) = selected_array_id
-                && let Some((ent, _, mut array, _)) =
-                    arrays.p1().iter_mut().find(|(_, id, ..)| **id == target_id)
-            {
-                ui.separator();
-                ui.strong("Selected array");
-                let before = array.clone();
-                let dragging = edit_array(ui, &mut array);
-                if ui
-                    .button("Make real (ungroup array)")
-                    .on_hover_text("Convert generated instances into independent editable objects")
-                    .clicked()
-                {
-                    dissolve_array = Some((ent, target_id));
                 }
-                array_edit = Some((target_id, before, array.clone(), dragging));
-            }
+            });
+        });
 
-            // 2. Reusable Assemblies / Modules
+        if let Some(target_id) = selected_array_id
+            && let Some((ent, _, mut array, _)) =
+                arrays.p1().iter_mut().find(|(_, id, ..)| **id == target_id)
+        {
             ui.separator();
-            ui.strong("Reusable modules (assemblies)");
-            ui.horizontal(|ui| {
+            ui.strong("Selected repeat");
+            let before = array.clone();
+            let dragging = edit_array(ui, &mut array);
+            if ui
+                .button("Separate the copies")
+                .on_hover_text("Turn the copies into objects of their own")
+                .clicked()
+            {
+                dissolve_array = Some((ent, target_id));
+            }
+            array_edit = Some((target_id, before, array.clone(), dragging));
+        }
+
+        // 2. Reusable Assemblies / Modules
+        ui.separator();
+        ui.strong("Saved groups");
+        ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut lib.draft_name)
+.margin(egui::Margin::symmetric(8, 5))
                         .desired_width(156.0)
-                        .hint_text("Module name"),
+                        .hint_text("Group name"),
                 );
                 if ui
                     .add_enabled(!roots.is_empty(), egui::Button::new("Save selection"))
                     .on_hover_text(
-                        "Save selected objects as a reusable assembly keeping relative transforms and materials",
+                        "Save the selected objects as a group to place again, with their layout and materials",
                     )
                     .clicked()
                 {
                     save_module = true;
                 }
             });
-            if !lib.notice.is_empty() {
-                ui.label(RichText::new(&lib.notice).small());
-            }
+        if !lib.notice.is_empty() {
+            ui.label(RichText::new(&lib.notice).small());
+        }
 
-            egui::ScrollArea::vertical()
-                .id_salt("assemblies_list")
-                .max_height(170.0)
-                .show(ui, |ui| {
-                    if lib.list().is_empty() {
-                        ui.weak("No saved modules yet.");
-                    }
-                    let mut next_sel = lib.selected;
-                    for asm in lib.list() {
-                        let is_sel = next_sel == Some(asm.id);
-                        ui.horizontal(|ui| {
-                            if ui
-                                .selectable_label(
-                                    is_sel,
-                                    format!("{} ({})", asm.name, asm.members.len()),
-                                )
-                                .clicked()
-                            {
-                                next_sel = Some(asm.id);
-                            }
-                            if ui.small_button("Place").clicked() {
-                                place_module = Some(asm.id);
-                            }
-                            if ui.small_button("Array").clicked() {
-                                place_module_array = Some(asm.id);
-                            }
-                            if ui.small_button("×").on_hover_text("Delete module").clicked() {
-                                delete_module = Some(asm.id);
-                            }
-                        });
-                    }
-                    lib.selected = next_sel;
-                });
-        });
-
-    if let Some(frame) = frame {
-        glass.push_logical(
-            frame.response.rect,
-            f32::from(crate::workspace::chrome::PANEL_RADIUS),
-            GlassKind::Sheet,
-            egui_ctx.pixels_per_point(),
-        );
-    }
-    lib.open = open;
+        egui::ScrollArea::vertical()
+            .id_salt("assemblies_list")
+            .max_height(170.0)
+            .show(ui, |ui| {
+                if lib.list().is_empty() {
+                    ui.weak("No saved groups yet.");
+                }
+                let mut next_sel = lib.selected;
+                for asm in lib.list() {
+                    let is_sel = next_sel == Some(asm.id);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .selectable_label(
+                                is_sel,
+                                format!("{} ({})", asm.name, asm.members.len()),
+                            )
+                            .clicked()
+                        {
+                            next_sel = Some(asm.id);
+                        }
+                        if ui.small_button("Place").clicked() {
+                            place_module = Some(asm.id);
+                        }
+                        if ui.small_button("Repeat").clicked() {
+                            place_module_array = Some(asm.id);
+                        }
+                        if ui
+                            .small_button("×")
+                            .on_hover_text("Delete saved group")
+                            .clicked()
+                        {
+                            delete_module = Some(asm.id);
+                        }
+                    });
+                }
+                lib.selected = next_sel;
+            });
+    });
 
     // Handle live SmartArray parameter edits with coalesced undo.
     if let Some((target_id, before, after, dragging)) = array_edit {
@@ -1001,7 +989,7 @@ fn modules_panel(
         } else if let Some((active_id, start)) = open_edit.active.take() {
             if active_id == target_id && after != start {
                 history.record(Transaction::new(
-                    "Edit array",
+                    "Edit repeat",
                     vec![Change::SmartArray {
                         id: target_id,
                         before: start,
@@ -1011,7 +999,7 @@ fn modules_panel(
             }
         } else if after != before {
             history.record(Transaction::new(
-                "Edit array",
+                "Edit repeat",
                 vec![Change::SmartArray {
                     id: target_id,
                     before,
@@ -1050,7 +1038,7 @@ fn modules_panel(
         history::snapshot_tree(array_ent, &arrays.p0(), &mut array_snap);
         commands.entity(array_ent).despawn();
         history.record(Transaction::new(
-            "Make array real",
+            "Separate the copies",
             vec![Change::Delete(array_snap), Change::Create(snaps)],
         ));
     }
@@ -1082,7 +1070,7 @@ fn modules_panel(
             let id = ids.next();
             let arr_snap = ObjectSnapshot {
                 id,
-                name: Some(Name::new(format!("{} array {}", kind.label(), id.0))),
+                name: Some(Name::new(format!("{} repeat {}", kind.label(), id.0))),
                 transform: Transform::from_translation(anchor),
                 smart_array: Some(Box::new(arr)),
                 ..default()
@@ -1106,10 +1094,10 @@ fn modules_panel(
             let ent = history::spawn_snapshot(&mut commands, &arr_snap, &mut spawned, &existing);
             commands.entity(ent).insert(counter.next());
             history.record(Transaction::new(
-                format!("Create {} array", kind.label()),
+                format!("Repeat: {}", kind.label()),
                 vec![Change::Delete(snaps), Change::Create(vec![arr_snap])],
             ));
-            lib.notice = format!("Created editable {} array.", kind.label());
+            lib.notice = format!("Made a {} repeat.", kind.label());
         }
     }
 
@@ -1117,7 +1105,7 @@ fn modules_panel(
         let (snaps, worlds) = capture_selected(&arrays.p0());
         let name = std::mem::take(&mut lib.draft_name);
         if lib.save_from_snapshots(name, &snaps, &worlds).is_some() {
-            lib.notice = "Saved reusable module.".into();
+            lib.notice = "Group saved.".into();
         }
     }
 
@@ -1145,10 +1133,10 @@ fn modules_panel(
                 }
             }
             history.record(Transaction::new(
-                format!("Place module {name}"),
+                format!("Place {name}"),
                 vec![Change::Create(snaps)],
             ));
-            lib.notice = format!("Placed module {name} on {}.", level.name);
+            lib.notice = format!("Placed {name} on {}.", level.name);
         }
     }
 
@@ -1165,7 +1153,7 @@ fn modules_panel(
         let id = ids.next();
         let arr_snap = ObjectSnapshot {
             id,
-            name: Some(Name::new(format!("{} array", asm.name))),
+            name: Some(Name::new(format!("{} repeat", asm.name))),
             transform: Transform::from_xyz(0.0, level.elevation, 0.0),
             smart_array: Some(Box::new(arr)),
             ..default()
@@ -1178,10 +1166,10 @@ fn modules_panel(
         let ent = history::spawn_snapshot(&mut commands, &arr_snap, &mut spawned, &existing);
         commands.entity(ent).insert(counter.next());
         history.record(Transaction::new(
-            format!("Place {} array", asm.name),
+            format!("Place {} as a repeat", asm.name),
             vec![Change::Create(vec![arr_snap])],
         ));
-        lib.notice = format!("Placed {} as editable array.", asm.name);
+        lib.notice = format!("Placed {} as a repeat.", asm.name);
     }
 
     Ok(())
@@ -1265,7 +1253,7 @@ mod tests {
             .add(StandardMaterial::default());
         let mat_slots = MaterialSlots {
             primary: Some(SlotAssignment::new(MaterialId(7), Vec2::ONE)),
-            secondary: None,
+            ..default()
         };
 
         let src_snap = ObjectSnapshot {
@@ -1329,7 +1317,7 @@ mod tests {
         app.world_mut()
             .resource_mut::<History>()
             .record(Transaction::new(
-                "Edit array",
+                "Edit repeat",
                 vec![Change::SmartArray {
                     id: arr_id,
                     before: initial.clone(),
@@ -1466,11 +1454,11 @@ mod tests {
             .add(StandardMaterial::default());
         let slots_a = MaterialSlots {
             primary: Some(SlotAssignment::new(MaterialId(3), Vec2::splat(2.0))),
-            secondary: None,
+            ..default()
         };
         let slots_b = MaterialSlots {
             primary: Some(SlotAssignment::new(MaterialId(5), Vec2::ONE)),
-            secondary: None,
+            ..default()
         };
 
         let snaps = vec![

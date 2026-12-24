@@ -30,6 +30,12 @@ pub(super) fn mass_json(m: &Mass, world: Transform) -> Value {
     if !m.vertices.is_empty() {
         out["bounds"] = json!({ "min": v3(min), "max": v3(max) });
     }
+    if m.finish != default() {
+        out["finish"] = json!({ "round": num(m.finish.round), "smooth": m.finish.smooth });
+    }
+    if let Some(of) = m.copy_of {
+        out["copy_of"] = json!(of.0);
+    }
     if let Some(part) = &m.ornament {
         out["ornament"] = super::ornaments::ornament_json(part);
     }

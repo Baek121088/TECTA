@@ -8,8 +8,8 @@ saving and export keep track of it.
 New here? The card on an empty scene lists the first steps. **F1** opens a
 list of every action with its keys: type what you want to do and press Enter.
 
-1. **Floors.** Use the floor list (Page Up / Page Down) to add and move
-   between storeys; walls and openings snap to the active floor's height.
+1. **Floors.** Use the **Floors** panel at the left (+ adds one, Page Up /
+   Page Down step through them) to move between storeys; walls and openings snap to the active floor's height.
 2. **Walls.** Pick **Wall** and click or drag endpoints; Esc ends the run.
    Straight and arc walls join automatically. Select a wall to edit its
    thickness, height, layers and details in the inspector.
@@ -19,34 +19,57 @@ list of every action with its keys: type what you want to do and press Enter.
    walls**, **Joined walls**, or **Whole floor and above**, which also moves
    the floors above with their walls, windows and roofs.
    Ctrl+Up / Ctrl+Down does the same in steps of the snap setting.
-3. **Masses.** **Mass** (M) draws blocks; push/pull (1), inset (3) and loop
-   cut (Ctrl+R) shape them into panels.
+3. **Blocks.** **Block** (M) draws solid shapes; **Push/Pull** (1), **Inner
+   frame** (3) and **Cut across** (Ctrl+R) shape them into panels, on straight
+   and on curved walls.
+   Shift+click takes several faces and works on all of them at once; Alt+click
+   takes every face that carries on from the one clicked.
 4. **Openings.** **Opening** (O) cuts windows, doors, niches and oculi into
-   walls; the top bar sets the type and head shape.
+   walls; the row above the tools sets the type and head shape. An opening goes where the
+   pointer is, at any height, also above another one, and catches the height of
+   the others on the wall. Set a height and close the **padlock** beside it to
+   have all new ones at that height.
 5. **Floors, ceilings and roofs.** Pick **Roof** (G) and click a building:
    the roof shows under the pointer first and goes on its top storey. It
    follows the walls from then on. See [Roofs](#roofs). **Roof part** (U)
-   adds dormers, cross gables, chimneys and skylights.
+   adds dormers, cross gables, chimneys and skylights; each shows see-through
+   on the roof before you click.
 6. **Stairs, fences and furnishings.** Stairs fit the storey height and have
    no railing until you choose one in the stair bar. **Fence** (P) draws railing
    paths. Import models into the library and place them on floors, walls or
    ceilings.
-7. **Repeat.** **Array** (T) repeats the selection in a line, a ring or along
-   a wall; arrays stay editable and can be mirrored or stacked.
+7. **Repeat.** **Repeat** (T) repeats the selection in a line, a ring or along
+   a wall; the copies stay together, can be changed later and can be mirrored or stacked.
 8. **Materials, lights and cameras.** Pick materials from a grid of rendered
-   balls and drag them onto objects. See [Libraries](#libraries). Add sun, point and spot lights or an HDRI, and save
+   balls and drag them onto objects. See [Libraries](#libraries). Add sun, point and spot lights or a sky picture, and save
    cameras with composition guides.
-9. **Check.** **Output › Validation** lists mesh problems (degenerate
-   triangles, invalid normals or UVs, flipped winding, non-manifold edges,
-   duplicate vertices) and missing material or texture references. Click an
+9. **Check.** **Output › Problems** lists shapes with empty or inside-out triangles
+   or doubled points, and missing materials or pictures. Click an
    issue to select the object.
 10. **Export.** Open **Output › Export**, choose a format and a path, then
-    export. Optional clean-up welds identical vertices, drops zero-area
-    triangles and merges meshes by material, in the exported copy only.
+    export. Optional clean-up joins doubled points, drops empty
+    triangles and merges parts by material, in the exported copy only.
 
 Click **TECTA** at the top left for **New**, **Open…**, **Save**, **Save as…**
-and recent projects. Open and Save as use the Windows file window. See
+and recent projects. Open and Save as use the Windows file window; a `.tecta`
+file can also be dropped on TECTA. If something is not saved yet, TECTA asks
+first. See
 `project-files.md` for saving and recovery.
+
+## Updates
+
+When TECTA starts it looks on GitHub for a newer version. If there is one, a
+window asks what to do:
+
+- **Update now** downloads it while you go on working. Then **Restart and
+  update** closes TECTA, puts the new version in place and opens your project
+  again. If something is not saved yet, TECTA asks first.
+- **Later** asks again at the next start.
+- **Skip this version** stays quiet until the version after it.
+
+**TECTA** menu > **Check for updates…** looks at once; **Check at every start**
+turns the question at the start off. Projects, exports and captures are never
+touched. If an update fails, the version you have stays.
 
 ## Roofs
 
@@ -85,10 +108,94 @@ plan. **Mansard** with **Gables** makes a barn roof.
 meshes. **+ Add models…** picks files; drag a tile into the view to place it.
 Filter by category or search, and change the size of the tiles.
 
+It also has TECTA's own crafted windows: a casement window with its surround,
+a tracery window and a rose window with stained glass. Drag one onto a wall: a
+preview shows where it goes, and the wall opens for it in its own shape. To
+move a window later, select it and drag it along or up the wall. A crafted window is made anew for
+every size and wall, so panes, stones, mouldings and railings are divided
+again and never stretched, and its stone stands in front of the wall's
+cladding. The **Windows & doors** panel sets its size, how far it is open, and
+what it has: surround, cornice, sill, fanlight, panes, guard and curtains. The
+list at the top of that panel changes a plain window into a crafted one and
+back. Frame, stone, iron and curtains each take a material of their own: paint
+them with **Paint** (C).
+
+**Doors, windows, signs, railings, lighting, garden and fittings** for the
+outside of a building come with TECTA: 162 finished models in European styles.
+**Medieval**, **Classic** (1700s to early 1900s) and **Modern** at the top of
+the library show one time only. Drag a door or a window onto a wall and the
+wall opens for it; signs, lamps and shutters stay on the wall, and railing
+panels can fill a **Fence**. 29 of them are made from CC0 models by Poly Haven,
+and four from works in the Cleveland Museum of Art (see
+`library-models.txt` and `library-textures.txt` in `THIRD-PARTY-LICENSES`); all
+may be used commercially. They belong to TECTA: a project keeps only their names,
+so give it to others who have TECTA too, or export it.
+
+**Ornaments** are in the same library: spire, flying buttress, vault, balcony,
+French window, stone dormer, dome, cornice, console, garland, shop arch,
+awning, sign band, chimney stack and clock. Drag one into the view. Those for a
+wall stand on the wall under the pointer and catch the middle of windows and
+walls, the top of the wall and the height of others like them; a chimney or
+spire sinks into the slope of a roof; the rest stand on the floor, and R turns
+them. Drag a selected ornament to move it the same way, with Ctrl for free
+movement. The **Ornament** panel sets how high it is, its size and its parts.
+
 **Materials** (Ctrl+M) shows each material on a ball. Drag one onto an object,
 or double-click it for the selection. **Ready-made** adds stone, roofing, wood,
-metal, paint, glass and ground materials to start from. A wall's
-cladding takes the material of the side it is on.
+metal, paint, glass and ground materials to start from; those under **With
+texture** have real joints, grain and relief, and 28 of them are photographed
+and measured from real wood, stone, plaster, brick, cloth and metal (CC0). A
+wall's cladding takes the material of the side it is on.
+
+**Paint** (C) puts the picked material on single faces: click one, or hold and
+drag over several. Choose how far a click reaches: **Face** (1), **Connected**
+(2, for example a building's whole outside) or **Object** (3). The pointer
+shows the result first. **Remove** (N) takes paint off, Alt+click picks up the
+material under the pointer, and R turns its pattern by 90°; **Size** and
+**Turn** in the bar set it exactly. Paint stays on its faces when you go on
+shaping them.
+
+**Move pattern** (V, in the same bar) lays a texture where you want it. Click
+a painted face, then drag the pattern itself to slide it, the corner of its
+frame to size it, and the round handle to turn it. **Fit to face** puts one
+repeat over the whole face, **No cut tiles** makes the repeats come out even,
+**Turn 90°** and **Reset** do what they say.
+
+## Light and view
+
+**Cinematic** (F10) starts as a clear, sunny morning; the **Look** page has
+other times of day and all its settings. With **Shadows** (Shift+S) off
+everything shows flat in its own colours, with no dark side. The **grid**
+(Shift+G) is as large as what you have built and turns off with the button
+beside Shadows.
+
+**+ Cam** places a camera. While you look through it, every tool works on what
+you see; moving the view waits until you return to the editor's own. **PiP**
+shows the camera in a corner instead, beside the view you work in.
+
+## Editing a shape
+
+**Edit shape** (D) moves the corners, edges and faces of a block. Pick
+**Points** (1), **Edges** (2) or **Faces** (3), then drag what you click, or
+use the handles to move (W), turn (E) or size it (R). Shift+click picks more, a
+box takes all it covers, the far side too, and Alt+click or a double click
+takes everything that carries on. Ctrl+A picks everything. The buttons in the bar work on what is picked:
+
+- **Pull out** draws a new part out of faces. Shift+dragging the handles does
+  the same by hand.
+- **Cut** divides: all the way round from one edge, or across the faces
+  between several edges or points.
+- **Merge**, **Flatten**, **Fill** (closes holes), **Remove** (Delete) and
+  **Round** (rounds edges for good).
+- **Soft edges** rounds every sharp edge a little, as real edges are, and
+  **Smooth** shades slight turns as one curve. Both can be changed at any time.
+
+Walls, roofs, floors, stairs, ornaments and placed models follow their own
+settings, so the tool first offers **Make an editable copy** (Enter). The copy
+takes their place with the same shape and materials; the original is kept, out
+of sight, and **Bring original back** returns it. The fine slates and tiles of
+a roof become a slate or tile material on the copy. Windows, doors and fences
+are changed by their settings only.
 
 ## Export formats
 
@@ -240,11 +347,12 @@ this needs **AI connection** on, and each command is then its own undo step.
 | Keys | Action |
 | --- | --- |
 | Q, L, G, O, U | Select, Wall, Roof, Opening, Roof part |
-| M, S, P, B, T | Mass, Stair, Fence, Edge bevels, Array |
+| M, S, P, B, T | Block, Stair, Fence, Round edges, Repeat |
+| C, D | Paint materials, Edit shape |
 | 1 – 6 | Choose the kind in the current tool |
 | Enter / right-click, Esc | Finish; end or cancel |
-| W / E / R | Move / rotate / scale gizmo |
-| X, V | World or local axes, snap to surfaces |
+| W / E / R | Move, turn or size with the handles |
+| X, V | The world's directions or the object's own, snap to surfaces |
 | [ / ], Ctrl (hold) | Change the snap step, move without snapping |
 | Arrows, Ctrl+Up / Ctrl+Down | Nudge; raise, or make walls taller or shorter |
 | Ctrl+Z / Ctrl+Y | Undo / redo |
@@ -252,22 +360,30 @@ this needs **AI connection** on, and each command is then its own undo step.
 | Ctrl+D, Ctrl+Shift+D | Duplicate, duplicate and place (Shift+click to stamp) |
 | Ctrl+G / Ctrl+Shift+G | Group / ungroup |
 | Delete | Delete the selection or the picked part |
-| Click, drag, Shift+click | Select, box select, add or remove |
+| Click, drag, Shift+click | Select, box select, add or remove; also faces, edges and points in Block, Round edges and Edit shape |
+| Alt+click | There: everything that carries on from it |
 | Ctrl+A / Ctrl+Shift+A | Select all / similar |
 | Ctrl+I / Ctrl+Q | Invert the selection / select nothing |
 | H / Shift+H / Ctrl+H | Hide / hide everything else / show all |
-| Right mouse drag | Fly the viewport camera (WASD to move, Q / E down / up) |
+| Right mouse drag | Fly around (WASD to move, Q / E down / up) |
 | F / Home | Frame the selection / everything |
-| Alt+G / Alt+J / Alt+H / Alt+K | Perspective / top / front / right view |
+| Alt+G / Alt+J / Alt+H / Alt+K | 3D view / top / front / right view |
 | Page Up / Page Down | Next / previous floor |
-| Shift+V, Shift+S | Floors above, shadows |
+| Shift+V, Shift+S, Shift+G | Floors above, shadows, grid |
 | F9 / F10 | Capture a picture / cinematic look |
 | Ctrl+Space, Ctrl+M | Asset library, Materials |
 | Ctrl+L, Ctrl+F | Building levels; floors, ceilings and roofs |
-| Ctrl+Shift+B / P / M | Building view / placement / modules |
+| Ctrl+Shift+B / P / M | Building view / placement / saved groups |
 | F4, F6 / F7 / F8 | Inspector, its Details / Look / Output pages |
 | F5 | Python script; in its window F5 / Shift+F5 run / stop |
 | Ctrl+N / Ctrl+O | New / open |
 | Ctrl+S / Ctrl+Shift+S | Save / save as |
 
-Tool hints in the top bar show each tool's own keys.
+The footer shows the keys of the tool in hand.
+
+**The window.** Tools are along the bottom, with the options of the chosen tool
+in a row above them. **Building** (levels, visibility, surfaces) and **Library**
+(assets, materials, saved groups, placement) in the header open a drawer on the left.
+The inspector on the right lists the scene by floor and holds the settings of
+what is selected, the look and the export; drag its left edge to resize it, or
+hide it with F4 or the button at the top right.

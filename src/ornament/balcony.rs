@@ -37,7 +37,7 @@ part! {
     /// floor of the balcony meets it; it reaches out along +Z.
     Balcony {
         style: BalconyStyle = BalconyStyle::Iron, Kind::Choice(&["Iron", "Stone"]), 0.0..=1.0, "", "Wrought iron or stone balusters";
-        width: f32 = 3.0, Kind::Metres, 0.5..=30.0, "W", "Width, along the wall";
+        width: f32 = 2.4, Kind::Metres, 0.5..=30.0, "W", "Width, along the wall";
         depth: f32 = 0.6, Kind::Metres, 0.15..=2.0, "D", "How far it stands out; small for a window guard";
         rail: f32 = 1.0, Kind::Metres, 0.5..=1.6, "Rail", "Height of the railing over the floor";
         slab: f32 = 0.18, Kind::Metres, 0.08..=0.5, "Slab", "Thickness of the shelf";
@@ -93,7 +93,14 @@ impl Balcony {
             } else {
                 -edge + 2.0 * edge * i as f32 / (self.brackets - 1) as f32
             };
-            kit.console(x, wide, -slab, tall, (depth - inset) * 0.85);
+            kit.console(
+                x,
+                wide,
+                -slab,
+                tall,
+                (depth - inset) * 0.85,
+                self.brackets <= 8,
+            );
         }
         match self.style {
             BalconyStyle::Iron => kit.tinted(IRON, |kit| self.iron(kit)),

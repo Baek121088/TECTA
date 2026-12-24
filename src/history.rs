@@ -315,14 +315,16 @@ fn shortcuts(
             EditRequest::GroupSelected
         });
     }
-    // The Opening and Roof part tools' Delete removes the picked opening or
-    // part, not the wall or roof.
+    // The Opening, Roof part and Shape tools' Delete removes the picked
+    // opening, part or faces, not the whole object.
     if !ctrl
         && keys.just_pressed(KeyCode::Delete)
         && tool.is_none_or(|t| {
             !matches!(
                 *t,
-                crate::walls::EditorTool::Opening | crate::walls::EditorTool::RoofPart
+                crate::walls::EditorTool::Opening
+                    | crate::walls::EditorTool::RoofPart
+                    | crate::walls::EditorTool::Shape
             )
         })
     {
@@ -345,6 +347,7 @@ pub(crate) struct SnapshotItem {
     pub surface: Option<&'static Surface>,
     pub instance: Option<&'static crate::library::Instance>,
     pub original: Option<&'static crate::rendering::OriginalMaterial>,
+    pub restorable: Option<&'static crate::materials::RestorableMaterial>,
     pub mass: Option<&'static crate::mass::Mass>,
     pub panels: Option<&'static WallPanels>,
     pub fixture: Option<&'static crate::walls::fixtures::WallFixture>,
@@ -407,9 +410,12 @@ fn snapshot_tree_inner(
             .mesh
             .filter(|_| !generated && item.cloth.is_none())
             .map(|m| m.0.clone()),
+        // What it is under the materials assigned to it, which come along.
         material: item
-            .original
+            .restorable
+            .filter(|_| item.materials.is_some_and(|m| !m.is_empty()))
             .map(|m| &m.0)
+            .or_else(|| item.original.map(|m| &m.0))
             .or_else(|| item.material.map(|m| &m.0))
             .filter(|_| !generated || item.mass.is_some())
             .cloned(),
@@ -637,7 +643,7 @@ fn apply_edit_requests(
             EditRequest::DuplicateSelected => {
                 // Copies get new ids; parents inside the copy are remapped.
                 let mut remap = HashMap::new();
-                let copies: Vec<ObjectSnapshot> = snapshots
+                let mut copies: Vec<ObjectSnapshot> = snapshots
                     .iter()
                     .map(|original| {
                         let id = ids.next();
@@ -653,6 +659,7 @@ fn apply_edit_requests(
                         }
                     })
                     .collect();
+                crate::copies::rebind(&mut copies, &remap);
                 for entity in &selected {
                     commands.entity(entity).remove::<Selected>();
                 }
@@ -1050,7 +1057,7 @@ mod tests {
         app.world_mut()
             .resource_mut::<History>()
             .record(Transaction::new(
-                "Inset",
+                "Inner frame",
                 vec![Change::WallPanels {
                     id,
                     before: WallPanels::default(),
@@ -1303,7 +1310,7 @@ mod tests {
         app.world_mut().entity_mut(b_entity).insert(b);
         app.world_mut()
             .resource_mut::<History>()
-            .record(Transaction::new("Bevel edges", changes));
+            .record(Transaction::new("Round edges", changes));
 
         for (request_kind, expected) in [(HistoryRequest::Undo, a), (HistoryRequest::Redo, changed)]
         {

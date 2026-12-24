@@ -419,6 +419,7 @@ mod tests {
                 .iter()
                 .map(|i| i - start as u32)
                 .collect(),
+            ..default()
         }
     }
 

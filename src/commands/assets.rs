@@ -283,7 +283,7 @@ fn place(ctx: &mut Ctx, args: &Args) -> Result<Outcome, Error> {
         ctx.label("Attach window / door");
         ctx.world.resource_scope(|world, library: Mut<Library>| {
             let mut ids = world.resource_mut::<ObjectIds>();
-            library.attached(&info.path, &mut ids, ObjectId(id), wall.level, along, front)
+            library.attached(&info.path, &mut ids, (ObjectId(id), &wall), along, front)
         })
     } else {
         for name in ["along", "face"] {

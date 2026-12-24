@@ -38,6 +38,8 @@ pub enum Type {
     Settings,
     /// Two whole numbers, as an edge's two vertices.
     Edge,
+    /// One or more edges.
+    Edges,
 }
 
 #[derive(Clone, Copy)]
@@ -101,6 +103,7 @@ fn schema(ty: Type) -> Value {
             "additionalProperties": { "type": ["number", "boolean", "string"] },
         }),
         Type::Edge => fixed(id.clone(), 2),
+        Type::Edges => list(fixed(id.clone(), 2), 1),
         Type::Steps => list(
             json!({
                 "type": "object",
@@ -237,6 +240,12 @@ fn check_value(name: &str, ty: Type, value: &Value) -> Result<(), Error> {
             .ok_or_else(|| expected("two vertex numbers"))?
             .iter()
             .try_for_each(|v| id(v).map(drop)),
+        Type::Edges => value
+            .as_array()
+            .filter(|a| !a.is_empty())
+            .ok_or_else(|| expected("an array of edges, two vertex numbers each"))?
+            .iter()
+            .try_for_each(|v| check_value(name, Type::Edge, v)),
         Type::Points(min) => {
             let points = value
                 .as_array()
@@ -328,6 +337,14 @@ impl Args {
         let a = self.0.get(name)?.as_array()?;
         let f = |i: usize| u32::try_from(a.get(i)?.as_u64()?).ok();
         Some((f(0)?, f(1)?))
+    }
+
+    pub fn edges(&self, name: &str) -> Vec<(u32, u32)> {
+        let end = |v: Option<&Value>| u32::try_from(v?.as_u64()?).ok();
+        self.array(name)
+            .iter()
+            .filter_map(|e| Some((end(e.get(0))?, end(e.get(1))?)))
+            .collect()
     }
 
     pub fn texts(&self, name: &str) -> Vec<&str> {

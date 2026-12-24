@@ -222,6 +222,7 @@ fn material(
         AlphaMode::Opaque
     };
     Ok(ImportedMaterial {
+        builtin: None,
         material: StandardMaterial {
             base_color: Color::linear_rgba(r, g, b, alpha),
             emissive: LinearRgba::from_f32_array_no_alpha(emission),

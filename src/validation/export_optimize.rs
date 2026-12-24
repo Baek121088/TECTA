@@ -24,11 +24,11 @@ impl Report {
     pub fn summary(&self) -> String {
         let mut parts = Vec::new();
         if self.welded > 0 {
-            parts.push(format!("{} vertices welded", self.welded));
+            parts.push(format!("{} doubled points joined", self.welded));
         }
         if self.dropped_triangles > 0 {
             parts.push(format!(
-                "{} degenerate triangles dropped",
+                "{} empty triangles dropped",
                 self.dropped_triangles
             ));
         }
@@ -37,7 +37,7 @@ impl Report {
         }
         if self.merged_into > 0 {
             parts.push(format!(
-                "{} meshes merged into {}",
+                "{} parts merged into {}",
                 self.merged_from, self.merged_into
             ));
         }

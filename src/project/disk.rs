@@ -148,6 +148,31 @@ pub(super) fn pending(path: &Path) -> bool {
         .is_some_and(|saved| modified(path).is_none_or(|manual| saved > manual))
 }
 
+/// How long ago `path` was written, in words.
+pub(super) fn age(path: &Path) -> Option<String> {
+    let written = fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    let minutes = written.elapsed().unwrap_or_default().as_secs() / 60;
+    let (n, unit) = match minutes {
+        0 => return Some("just now".into()),
+        1..60 => (minutes, "minute"),
+        60..1440 => (minutes / 60, "hour"),
+        _ => (minutes / 1440, "day"),
+    };
+    Some(format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" }))
+}
+
+/// The kind of sidecar an autosave the user did not want becomes.
+pub(super) const ASIDE: &str = "autosave-old";
+
+/// Moves the autosave of `path` out of the way without deleting anything.
+pub(super) fn set_aside(path: &Path) -> Fallible<()> {
+    let to = std::iter::once(sidecar(path, ASIDE))
+        .chain((2..).map(|n| sidecar(path, &format!("{ASIDE}-{n}"))))
+        .find(|p| !p.exists())
+        .ok_or("No free name")?;
+    fs::rename(sidecar(path, "autosave"), to).map_err(|e| e.to_string())
+}
+
 fn recent() -> PathBuf {
     // Tests never touch the user's recent-project record.
     #[cfg(test)]

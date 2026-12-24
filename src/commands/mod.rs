@@ -21,6 +21,7 @@ mod repeat;
 mod rollback;
 mod scene;
 mod script;
+mod shape;
 mod solids;
 mod stage;
 #[cfg(test)]
@@ -195,6 +196,7 @@ pub fn registry() -> &'static [&'static Command] {
             stage::COMMANDS,
             walls::COMMANDS,
             faces::COMMANDS,
+            shape::COMMANDS,
             ornaments::COMMANDS,
             repeat::COMMANDS,
             assets::COMMANDS,

@@ -11,7 +11,7 @@ use super::ops::MIN_SIZE;
 /// side; the faces between them; and whether the ring closes.
 pub struct Ring {
     pub edges: Vec<(u32, u32)>,
-    pub(super) faces: Vec<usize>,
+    pub faces: Vec<usize>,
     pub closed: bool,
 }
 
@@ -172,7 +172,7 @@ impl Mass {
 
     /// Removes vertices no face uses (the corners a bevel cut off), so
     /// bounds and framing see only the solid.
-    fn drop_unused(&mut self) {
+    pub(super) fn drop_unused(&mut self) {
         let mut map = vec![u32::MAX; self.vertices.len()];
         for &v in self.faces.iter().flatten() {
             map[v as usize] = 0;

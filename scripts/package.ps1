@@ -31,6 +31,10 @@ $dist = Join-Path $root 'dist'
 $stage = Join-Path $root "target\package\$name"
 $zip = Join-Path $dist "$name.zip"
 
+# These are for trying out updates (src\update\fetch.rs), never for a release.
+if ($env:TECTA_UPDATE_SOURCE -or $env:TECTA_UPDATE_AS) {
+    throw 'Unset TECTA_UPDATE_SOURCE and TECTA_UPDATE_AS to package a release'
+}
 if (-not $SkipTests) {
     Invoke-Checked cargo @('test', '--locked')
 }
@@ -65,6 +69,9 @@ Copy-Item $exe $stage
 Copy-Item -Recurse README.md, README.ko.md, LICENSE, SECURITY.md, THIRD-PARTY-LICENSES $stage
 Copy-Item docs\user-guide.md, docs\project-files.md, docs\commands.md (Join-Path $stage 'docs')
 Copy-Item -Recurse docs\images (Join-Path $stage 'docs')
+# The doors, signs, lamps and so on of the Library.
+New-Item -ItemType Directory -Force (Join-Path $stage 'assets') | Out-Null
+Copy-Item -Recurse assets\library (Join-Path $stage 'assets')
 # The module scripts import; TECTA carries its own copy for its editor.
 New-Item -ItemType Directory -Force (Join-Path $stage 'python') | Out-Null
 Copy-Item python\tecta.py (Join-Path $stage 'python')

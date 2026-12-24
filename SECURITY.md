@@ -1,11 +1,17 @@
 # Security
 
-TECTA 0.0.1 is a demo version. Please report a vulnerability privately: open
+TECTA is a demo version. Please report a vulnerability privately: open
 the **Security** tab of this repository and choose **Report a vulnerability**.
 
 What to know when you use it:
 
-- TECTA makes no internet connections and collects no data.
+- TECTA collects no data. Its only internet connection is to GitHub: at each
+  start it asks this repository for a newer release, which tells GitHub your
+  IP address and the version of TECTA. **TECTA** menu > **Check at every start**
+  turns that off.
+- An update is downloaded only when you choose **Update now**, over HTTPS from
+  this repository's releases, and used only if its size and SHA-256 are those
+  GitHub lists.
 - **AI connection** is off by default. While it is on, TECTA listens on
   `127.0.0.1` only and asks for a random secret kept in
   `%LOCALAPPDATA%\TECTA\mcp.json`. Any program running under your Windows

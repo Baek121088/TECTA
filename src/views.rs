@@ -47,7 +47,7 @@ impl ViewMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Perspective => "Perspective",
+            Self::Perspective => "3D view",
             Self::Top => "Top",
             Self::Front => "Front",
             Self::Right => "Right",

@@ -3,13 +3,14 @@ use super::{
     assets::{Index, Sources, Table},
     codec::{Data, Pixels, cases, record},
 };
+use crate::ornament::joinery::Design;
 use crate::{
     building::Building,
     cameras::{CameraPreview, EditorGuides},
     file_output::server,
     history::{self, History, ObjectSnapshot, SnapshotItem},
     levels::Levels,
-    library::Library,
+    library::{Library, bundled},
     lighting::HdriEnvironment,
     look::Look,
     materials::{MaterialLibrary, PbrMaterial, RestorableMaterial},
@@ -119,28 +120,6 @@ fn stored_ornament(place: Place, snapshot: &ObjectSnapshot) -> Option<StoredOrna
     })
 }
 
-/// Every ornament among the objects, their array sources and the saved
-/// assemblies.
-fn ornaments(objects: &[Object], assemblies: Option<&StoredAssemblies>) -> Vec<StoredOrnament> {
-    let mut out = Vec::new();
-    for Object { snapshot, .. } in objects {
-        out.extend(stored_ornament(Place::Object(snapshot.id.0), snapshot));
-        for (i, s) in snapshot
-            .smart_array
-            .iter()
-            .flat_map(|a| a.source.iter().enumerate())
-        {
-            out.extend(stored_ornament(Place::Source(snapshot.id.0, i as u32), s));
-        }
-    }
-    for a in assemblies.iter().flat_map(|a| &a.assemblies) {
-        for (i, s) in a.members.iter().enumerate() {
-            out.extend(stored_ornament(Place::Member(a.id, i as u32), s));
-        }
-    }
-    out
-}
-
 /// Gives a mass its settings back, unless its mesh has changed since: an
 /// older build can edit the faces and keep the section as it was.
 fn attach_ornament(
@@ -153,6 +132,139 @@ fn attach_ornament(
         && ornament::fingerprint(mass) == stored.fingerprint
     {
         mass.ornament = ornament::Ornament::load(&stored.part);
+    }
+}
+
+/// Ornaments are cut finer than they were. One an older build saved is made
+/// anew from its settings, unless single faces of it are painted.
+fn renew_ornament(snapshot: &mut ObjectSnapshot) {
+    let painted = snapshot
+        .materials
+        .as_ref()
+        .is_some_and(|m| !m.faces.of.is_empty());
+    if let Some(mass) = &mut snapshot.mass
+        && let Some(part) = mass.ornament
+        && !painted
+    {
+        let new = part.build(mass.level);
+        if new.faces.len() != mass.faces.len() || new.vertices.len() != mass.vertices.len() {
+            *mass = new;
+        }
+    }
+}
+
+/// Section with the materials of single faces. A build that doesn't know it
+/// shows the objects in their main materials.
+const FACES: &str = "tecta.faces";
+
+struct StoredPaint {
+    place: Place,
+    base: u64,
+    faces: Vec<StoredFace>,
+}
+struct StoredFace {
+    face: u32,
+    material: crate::materials::SlotAssignment,
+}
+record!(StoredPaint { place, base, faces });
+record!(StoredFace { face, material });
+
+fn stored_paint(place: Place, snapshot: &ObjectSnapshot) -> Option<StoredPaint> {
+    let paint = &snapshot.materials.as_ref()?.faces;
+    (!paint.of.is_empty()).then(|| StoredPaint {
+        place,
+        base: paint.base,
+        faces: paint
+            .of
+            .iter()
+            .map(|(face, material)| StoredFace {
+                face: *face,
+                material: material.clone(),
+            })
+            .collect(),
+    })
+}
+
+fn attach_paint(paint: &HashMap<Place, StoredPaint>, place: Place, snapshot: &mut ObjectSnapshot) {
+    if let Some(stored) = paint.get(&place) {
+        let faces = &mut snapshot.materials.get_or_insert_default().faces;
+        faces.base = stored.base;
+        for f in &stored.faces {
+            faces.set(f.face, Some(f.material.clone()));
+        }
+    }
+}
+
+/// Section with how masses are drawn, and which are editable copies of what.
+/// A build that doesn't know it shows sharp edges, and the originals too.
+const SHAPES: &str = "tecta.shapes";
+
+struct StoredShape {
+    place: Place,
+    round: f32,
+    smooth: bool,
+    copy_of: u64,
+}
+record!(StoredShape {
+    place,
+    round,
+    smooth,
+    copy_of
+});
+
+fn stored_shape(place: Place, snapshot: &ObjectSnapshot) -> Option<StoredShape> {
+    let mass = snapshot.mass.as_ref()?;
+    let plain = mass.finish == default() && mass.copy_of.is_none();
+    (!plain).then(|| StoredShape {
+        place,
+        round: mass.finish.round,
+        smooth: mass.finish.smooth,
+        copy_of: mass.copy_of.map_or(0, |id| id.0),
+    })
+}
+
+fn attach_shape(shapes: &HashMap<Place, StoredShape>, place: Place, snapshot: &mut ObjectSnapshot) {
+    if let Some(stored) = shapes.get(&place)
+        && let Some(mass) = &mut snapshot.mass
+    {
+        mass.finish = crate::mass::round::Finish {
+            round: if stored.round.is_finite() {
+                stored.round.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            smooth: stored.smooth,
+        };
+        mass.copy_of = (stored.copy_of != 0).then_some(ObjectId(stored.copy_of));
+    }
+}
+
+/// Section with what stands in openings. A build that doesn't know it shows
+/// plain windows and doors of the same size.
+const FITTINGS: &str = "tecta.fittings";
+
+struct StoredFitting {
+    place: Place,
+    design: ornament::Saved,
+}
+record!(StoredFitting { place, design });
+
+fn stored_fitting(place: Place, snapshot: &ObjectSnapshot) -> Option<StoredFitting> {
+    Some(StoredFitting {
+        place,
+        design: snapshot.fixture.as_ref()?.design?.save(),
+    })
+}
+
+fn attach_fitting(
+    fittings: &HashMap<Place, StoredFitting>,
+    place: Place,
+    snapshot: &mut ObjectSnapshot,
+) {
+    if let Some(stored) = fittings.get(&place)
+        && let Some(fixture) = &mut snapshot.fixture
+    {
+        fixture.design = Design::load(&stored.design);
     }
 }
 
@@ -191,23 +303,27 @@ fn stored_form(place: Place, snapshot: &ObjectSnapshot) -> Option<StoredForm> {
     })
 }
 
-/// Every built-up roof among the objects, their array sources and the saved
+/// What `stored` keeps of the objects, their array sources and the saved
 /// assemblies.
-fn forms(objects: &[Object], assemblies: Option<&StoredAssemblies>) -> Vec<StoredForm> {
+fn every<T>(
+    objects: &[Object],
+    assemblies: Option<&StoredAssemblies>,
+    stored: impl Fn(Place, &ObjectSnapshot) -> Option<T>,
+) -> Vec<T> {
     let mut out = Vec::new();
     for Object { snapshot, .. } in objects {
-        out.extend(stored_form(Place::Object(snapshot.id.0), snapshot));
+        out.extend(stored(Place::Object(snapshot.id.0), snapshot));
         for (i, s) in snapshot
             .smart_array
             .iter()
             .flat_map(|a| a.source.iter().enumerate())
         {
-            out.extend(stored_form(Place::Source(snapshot.id.0, i as u32), s));
+            out.extend(stored(Place::Source(snapshot.id.0, i as u32), s));
         }
     }
     for a in assemblies.iter().flat_map(|a| &a.assemblies) {
         for (i, s) in a.members.iter().enumerate() {
-            out.extend(stored_form(Place::Member(a.id, i as u32), s));
+            out.extend(stored(Place::Member(a.id, i as u32), s));
         }
     }
     out
@@ -304,12 +420,7 @@ fn nested_assets(
         .iter()
         .map(|s| {
             if let Some(slots) = &s.materials {
-                used.extend(
-                    [&slots.primary, &slots.secondary]
-                        .into_iter()
-                        .flatten()
-                        .map(|a| a.material),
-                );
+                used.extend(slots.all().map(|a| a.material));
             }
             NestedAssets {
                 mesh: s.mesh.as_ref().and_then(|h| index.mesh(world, h).ok()),
@@ -414,12 +525,7 @@ impl Document {
         for mut snapshot in snapshots {
             let e = entities[&snapshot.id];
             if let Some(slots) = &snapshot.materials {
-                used.extend(
-                    [&slots.primary, &slots.secondary]
-                        .into_iter()
-                        .flatten()
-                        .map(|s| s.material),
-                );
+                used.extend(slots.all().map(|a| a.material));
             }
             if let Some(fence) = &snapshot.fence {
                 files.extend(fence.assets.iter().cloned());
@@ -510,9 +616,19 @@ impl Document {
             assets: index.table,
             sections: world.resource::<Extensions>().0.clone(),
         };
-        doc.sections
-            .retain(|s| ![ASSEMBLIES, ARRAY_ASSETS, ORNAMENTS, ROOFS].contains(&s.name.as_str()));
-        let parts = ornaments(&doc.objects, assemblies.as_ref());
+        doc.sections.retain(|s| {
+            ![
+                ASSEMBLIES,
+                ARRAY_ASSETS,
+                ORNAMENTS,
+                ROOFS,
+                FACES,
+                SHAPES,
+                FITTINGS,
+            ]
+            .contains(&s.name.as_str())
+        });
+        let parts = every(&doc.objects, assemblies.as_ref(), stored_ornament);
         if !parts.is_empty() {
             doc.sections.push(Section {
                 name: ORNAMENTS.into(),
@@ -520,7 +636,31 @@ impl Document {
                 bytes: encode(&parts),
             });
         }
-        let roofs = forms(&doc.objects, assemblies.as_ref());
+        let paint = every(&doc.objects, assemblies.as_ref(), stored_paint);
+        if !paint.is_empty() {
+            doc.sections.push(Section {
+                name: FACES.into(),
+                version: 1,
+                bytes: encode(&paint),
+            });
+        }
+        let shapes = every(&doc.objects, assemblies.as_ref(), stored_shape);
+        if !shapes.is_empty() {
+            doc.sections.push(Section {
+                name: SHAPES.into(),
+                version: 1,
+                bytes: encode(&shapes),
+            });
+        }
+        let fittings = every(&doc.objects, assemblies.as_ref(), stored_fitting);
+        if !fittings.is_empty() {
+            doc.sections.push(Section {
+                name: FITTINGS.into(),
+                version: 1,
+                bytes: encode(&fittings),
+            });
+        }
+        let roofs = every(&doc.objects, assemblies.as_ref(), stored_form);
         if !roofs.is_empty() {
             doc.sections.push(Section {
                 name: ROOFS.into(),
@@ -548,6 +688,10 @@ impl Document {
             {
                 *p = path;
             }
+            if let Some(name) = bundled::portable(p) {
+                *p = name;
+                return;
+            }
             if let Ok(relative) = p.strip_prefix(dir) {
                 *p = relative.to_owned();
             }
@@ -568,6 +712,7 @@ impl Document {
             ]
             .into_iter()
             .flatten()
+            .filter(|p| !crate::textures::is_builtin(p))
             {
                 visit(path);
             }
@@ -717,6 +862,13 @@ impl Document {
                 .filter_map(|(path, ..)| server(path)),
         );
         self.paths(|p| {
+            if let Some(file) = bundled::local(p) {
+                *p = file;
+                if !p.is_file() {
+                    missing.insert(format!("Missing library asset · {}", p.display()));
+                }
+                return;
+            }
             if p.is_relative() {
                 *p = dir.join(&*p);
             }
@@ -791,6 +943,30 @@ impl Document {
             }
             None => {}
         }
+        let mut paint = HashMap::new();
+        match take_section::<Vec<StoredPaint>>(&mut sections, FACES) {
+            Some(Ok(rows)) => paint.extend(rows.into_iter().map(|r| (r.place, r))),
+            Some(Err(e)) => {
+                missing.insert(e.to_string());
+            }
+            None => {}
+        }
+        let mut shapes = HashMap::new();
+        match take_section::<Vec<StoredShape>>(&mut sections, SHAPES) {
+            Some(Ok(rows)) => shapes.extend(rows.into_iter().map(|r| (r.place, r))),
+            Some(Err(e)) => {
+                missing.insert(e.to_string());
+            }
+            None => {}
+        }
+        let mut fittings = HashMap::new();
+        match take_section::<Vec<StoredFitting>>(&mut sections, FITTINGS) {
+            Some(Ok(rows)) => fittings.extend(rows.into_iter().map(|r| (r.place, r))),
+            Some(Err(e)) => {
+                missing.insert(e.to_string());
+            }
+            None => {}
+        }
         let mut roofs = HashMap::new();
         match take_section::<Vec<StoredForm>>(&mut sections, ROOFS) {
             Some(Ok(rows)) => roofs.extend(rows.into_iter().map(|r| (r.place, r))),
@@ -812,6 +988,10 @@ impl Document {
                     for (i, m) in members.iter_mut().enumerate() {
                         attach_ornament(&parts, Place::Member(a.id, i as u32), m);
                         attach_form(&roofs, Place::Member(a.id, i as u32), m);
+                        attach_shape(&shapes, Place::Member(a.id, i as u32), m);
+                        attach_fitting(&fittings, Place::Member(a.id, i as u32), m);
+                        attach_paint(&paint, Place::Member(a.id, i as u32), m);
+                        renew_ornament(m);
                         let nested = a.assets.get(i).copied().unwrap_or_default();
                         fix_nested(
                             m,
@@ -837,21 +1017,52 @@ impl Document {
             lib.replace(assemblies, next_assembly);
         }
 
+        // A ground from before its pattern had a true size gets it now, unless
+        // a material was already laid on it: that keeps the look it was saved with.
+        let ground = self.objects.iter().position(|obj| {
+            obj.ground
+                && obj
+                    .snapshot
+                    .materials
+                    .as_ref()
+                    .is_none_or(|slots| slots.all().next().is_none())
+                && obj
+                    .mesh
+                    .and_then(|i| world.resource::<Assets<Mesh>>().get(&assets.meshes[i]))
+                    .is_some_and(crate::scene::is_stretched_ground)
+        });
+        let new_ground = ground.map(|_| {
+            world
+                .resource_mut::<Assets<Mesh>>()
+                .add(crate::scene::ground_mesh())
+        });
+
         let mut spawned = HashMap::new();
         let existing = HashMap::new();
         let mut commands = world.commands();
-        for obj in self.objects {
+        for (nth, obj) in self.objects.into_iter().enumerate() {
             let mut s = obj.snapshot;
             s.mesh = obj.mesh.map(|i| assets.meshes[i].clone());
+            if ground == Some(nth) {
+                s.mesh = new_ground.clone();
+            }
             s.material = obj.material.map(|i| assets.materials[i].clone());
             attach_ornament(&parts, Place::Object(s.id.0), &mut s);
             attach_form(&roofs, Place::Object(s.id.0), &mut s);
+            attach_shape(&shapes, Place::Object(s.id.0), &mut s);
+            attach_fitting(&fittings, Place::Object(s.id.0), &mut s);
+            attach_paint(&paint, Place::Object(s.id.0), &mut s);
+            renew_ornament(&mut s);
             remap_slots(&mut s, &ids, &mut missing);
             if let Some(array) = &mut s.smart_array {
                 let nested = array_assets.remove(&s.id).unwrap_or_default();
                 for (i, source) in array.source.iter_mut().enumerate() {
                     attach_ornament(&parts, Place::Source(s.id.0, i as u32), source);
                     attach_form(&roofs, Place::Source(s.id.0, i as u32), source);
+                    attach_shape(&shapes, Place::Source(s.id.0, i as u32), source);
+                    attach_fitting(&fittings, Place::Source(s.id.0, i as u32), source);
+                    attach_paint(&paint, Place::Source(s.id.0, i as u32), source);
+                    renew_ornament(source);
                     let n = nested.get(i).copied().unwrap_or_default();
                     fix_nested(
                         source,
@@ -934,6 +1145,16 @@ fn remap_slots(s: &mut ObjectSnapshot, ids: &MaterialIds, missing: &mut BTreeSet
                 }
             }
         }
+        slots.faces.of.retain_mut(|(_, assigned)| {
+            let known = ids.get(&assigned.material);
+            match known {
+                Some(&id) => assigned.material = id,
+                None => {
+                    missing.insert(format!("Missing material #{}", assigned.material.0));
+                }
+            }
+            known.is_some()
+        });
     }
 }
 
@@ -959,7 +1180,8 @@ fn reset_editors(world: &mut World) {
         History,
         crate::selection::Marquee,
         crate::gizmo::GizmoInteraction,
-        crate::materials::MaterialCache,
+        crate::gizmo::GizmoGuest,
+        crate::shape::ShapeEdit,
         CameraPreview,
         walls::EditorTool,
         walls::WallDraw,
@@ -980,4 +1202,7 @@ fn reset_editors(world: &mut World) {
         surfaces::PartEdit,
         surfaces::draw::RoofDraw
     );
+    if let Some(mut cache) = world.get_resource_mut::<crate::materials::MaterialCache>() {
+        cache.forget_project();
+    }
 }

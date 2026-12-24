@@ -91,7 +91,10 @@ fn edited(ctx: &mut Ctx, e: Entity, face: usize, applied: f32) -> Outcome {
 }
 
 /// The walls of a level and the editable surface of each that has one.
-fn wall_surfaces(ctx: &mut Ctx, level: u64) -> Vec<(Entity, ObjectId, WallPanels, WallSurface)> {
+pub(super) fn wall_surfaces(
+    ctx: &mut Ctx,
+    level: u64,
+) -> Vec<(Entity, ObjectId, WallPanels, WallSurface)> {
     let (scene, layout) = super::walls::layout(ctx.world, level);
     let mut out = Vec::new();
     for (index, (id, wall)) in scene.iter().enumerate() {
@@ -112,7 +115,7 @@ fn wall_surfaces(ctx: &mut Ctx, level: u64) -> Vec<(Entity, ObjectId, WallPanels
 fn no_surface() -> Error {
     Error::new(
         "not_allowed",
-        "Choose a straight wall with unbroken faces: no curve, opening, bevel or trimmed face",
+        "Choose a wall with unbroken faces: no opening, bevel or trimmed face",
     )
     .param("id")
 }
@@ -216,7 +219,7 @@ fn wall_side(ctx: &mut Ctx, id: u64, op: Op, args: &Args, amount: f32) -> Result
         .mass(wall.level, amount)
         .ok_or_else(|| nothing("distance"))?;
     let new = ctx.world.resource_mut::<ObjectIds>().next();
-    ctx.label("Extrude from wall");
+    ctx.label("Grow from wall");
     ctx.apply(Change::Create(vec![ObjectSnapshot {
         id: new,
         name: Some(Name::new(format!("Part {}", new.0))),
@@ -328,7 +331,7 @@ fn bevel(ctx: &mut Ctx, args: &Args) -> Result<Outcome, Error> {
     if applied == 0.0 || after == before {
         return Err(nothing("edge"));
     }
-    ctx.label("Bevel edge");
+    ctx.label("Round edge");
     record_mass(ctx, id, before, after);
     let mut out = super::scene::describe(ctx.world, e);
     out["applied"] = num(applied);
@@ -357,7 +360,7 @@ fn edge_length(mass: &Mass, a: u32, b: u32) -> f32 {
 fn loop_cut(ctx: &mut Ctx, args: &Args) -> Result<Outcome, Error> {
     let id = args.id("id").unwrap_or(0);
     let e = entity(ctx.world, id, "id")?;
-    ctx.label("Loop cut");
+    ctx.label("Cut across");
     let failed = || {
         Error::new(
             "invalid_geometry",
@@ -464,7 +467,7 @@ fn inspect(ctx: &mut Ctx, args: &Args) -> Result<Outcome, Error> {
         let flags: Vec<(bool, bool)> = (0..surface.solid.faces.len())
             .map(|f| (surface.covered(f), surface.split[f]))
             .collect();
-        (surface.solid, Transform::IDENTITY, Some(flags))
+        (surface.shown(), Transform::IDENTITY, Some(flags))
     } else {
         let (e, mass) = mass_of(ctx, id)?;
         (mass, world_transform(ctx.world, e), None)

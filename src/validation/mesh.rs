@@ -71,33 +71,33 @@ impl Finding {
     pub fn message(&self) -> String {
         let n = self.count;
         match self.code {
-            Code::Unsupported => "Mesh is not a triangle list; it is skipped by export".into(),
-            Code::Empty => "Mesh has no vertices or triangles".into(),
-            Code::AttributeLength => format!(
-                "{n} vertex attribute(s) do not match the position count; they are dropped on export"
-            ),
-            Code::BadIndices => {
-                "Index buffer is not a whole number of triangles or points past the vertices".into()
+            Code::Unsupported => "It is not made of triangles; export skips it".into(),
+            Code::Empty => "It has no points or triangles".into(),
+            Code::AttributeLength => {
+                format!("{n} list(s) do not match the number of points; export leaves them out")
             }
-            Code::NonFinite => format!("{n} vertex value(s) are NaN or infinite"),
-            Code::Degenerate => format!(
-                "{n} degenerate triangle(s) with zero area; weld and drop them in export optimization"
-            ),
-            Code::MissingNormals => "No normals; shading and export fall back to flat".into(),
-            Code::BadNormals => format!("{n} normal(s) are zero-length, non-unit or non-finite"),
+            Code::BadIndices => {
+                "Some triangles are incomplete or use points that are not there".into()
+            }
+            Code::NonFinite => format!("{n} point value(s) are not real numbers"),
+            Code::Degenerate => {
+                format!("{n} empty triangle(s) without area; Optimize export can drop them")
+            }
+            Code::MissingNormals => {
+                "No shading directions; it looks flat, also when exported".into()
+            }
+            Code::BadNormals => format!("{n} shading direction(s) are not valid"),
             Code::FlippedNormals => {
-                format!("{n} triangle(s) have normals pointing against their winding")
+                format!("{n} triangle(s) are shaded from the wrong side")
             }
             Code::InconsistentWinding => {
-                format!(
-                    "{n} edge(s) are shared by triangles with opposite facing (flipped winding)"
-                )
+                format!("{n} edge(s) join triangles that face opposite ways")
             }
-            Code::InsideOut => "Closed mesh is inside out (negative volume); flip its faces".into(),
-            Code::NonManifold => format!("{n} edge(s) are shared by more than two triangles"),
-            Code::MissingUvs => "No UV coordinates; textures cannot map onto this mesh".into(),
+            Code::InsideOut => "The shape is inside out; flip its faces".into(),
+            Code::NonManifold => format!("{n} edge(s) have more than two triangles"),
+            Code::MissingUvs => "No picture layout; textures cannot go on this shape".into(),
             Code::DuplicateVertices => {
-                format!("{n} duplicate vertice(s) can be welded in export optimization")
+                format!("{n} doubled point(s); Optimize export can join them")
             }
         }
     }

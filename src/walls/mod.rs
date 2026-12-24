@@ -74,7 +74,12 @@ impl Plugin for WallsPlugin {
             )
             .add_systems(
                 PostUpdate,
-                rebuild_walls.before(VisibilitySystems::CalculateBounds),
+                (
+                    rebuild_walls.before(VisibilitySystems::CalculateBounds),
+                    crate::copies::follow_joints
+                        .after(rebuild_walls)
+                        .before(crate::mass::rebuild),
+                ),
             );
     }
 }
@@ -246,7 +251,7 @@ pub enum BevelProfile {
 impl BevelProfile {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Chamfer => "Chamfer",
+            Self::Chamfer => "Flat cut",
             Self::Round => "Round",
         }
     }
@@ -381,9 +386,10 @@ pub fn plan_to_world(p: Vec2, y: f32) -> Vec3 {
 #[derive(Resource)]
 pub struct WallAssets {
     pub material: Handle<StandardMaterial>,
-    pub preview: Handle<StandardMaterial>,
     /// Generated detail; its colour comes from the vertices.
     pub detail: Handle<StandardMaterial>,
+    /// Window glass: it mirrors the sky, and shows the room a little dimmer.
+    pub pane: Handle<StandardMaterial>,
 }
 
 /// The child entities holding a wall's generated detail meshes. Kept apart from
@@ -408,16 +414,17 @@ fn create_assets(mut commands: Commands, mut materials: ResMut<Assets<StandardMa
             reflectance: 0.3,
             ..default()
         }),
-        preview: materials.add(StandardMaterial {
-            base_color: Color::srgba(0.72, 0.72, 0.70, 0.45),
-            alpha_mode: AlphaMode::Blend,
-            perceptual_roughness: 0.9,
-            ..default()
-        }),
         detail: materials.add(StandardMaterial {
             base_color: Color::WHITE,
             perceptual_roughness: 0.62,
             reflectance: 0.35,
+            ..default()
+        }),
+        pane: materials.add(StandardMaterial {
+            base_color: Color::srgba(0.016, 0.022, 0.02, 0.3),
+            alpha_mode: AlphaMode::Premultiplied,
+            perceptual_roughness: 0.04,
+            reflectance: 0.6,
             ..default()
         }),
     });
@@ -479,14 +486,18 @@ fn overlaps(a: &Rect, b: &Rect) -> bool {
 }
 
 pub fn build_mesh(data: geometry::MeshData) -> Mesh {
-    Mesh::new(
+    let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, data.positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, data.normals)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, data.uvs)
-    .with_inserted_indices(Indices::U32(data.indices))
+    .with_inserted_indices(Indices::U32(data.indices));
+    if !data.colors.is_empty() {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, data.colors);
+    }
+    mesh
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -538,6 +549,7 @@ pub(crate) fn rebuild_walls(
     ),
     mut lines: ResMut<WallLines>,
     mut stats: ResMut<WallRebuilds>,
+    mut holes: Option<ResMut<openings::HolePreview>>,
 ) {
     let mut dirty = Vec::new();
     let mut rebuild: HashSet<Entity> = HashSet::new();
@@ -591,6 +603,21 @@ pub(crate) fn rebuild_walls(
             }
         }
     }
+    if let Some(holes) = &mut holes
+        && (holes.want.is_some() || holes.shown.is_some())
+    {
+        let want = holes.want.take();
+        if want != holes.shown {
+            rebuild.extend(
+                [&want, &holes.shown]
+                    .into_iter()
+                    .flatten()
+                    .map(|h| h.wall)
+                    .filter(|e| walls.contains(*e)),
+            );
+            holes.shown = want;
+        }
+    }
     if dirty.is_empty() && rebuild.is_empty() {
         stats.last = 0;
         return;
@@ -605,6 +632,11 @@ pub(crate) fn rebuild_walls(
             .entry(fixture.host)
             .or_default()
             .push((*id, fixture.as_opening()));
+    }
+    if let Some(holes) = &holes {
+        for (entity, id, _) in &all {
+            holes.cut(*entity, *id, &mut extra_openings);
+        }
     }
     for list in extra_openings.values_mut() {
         list.sort_by_key(|(id, _)| *id);

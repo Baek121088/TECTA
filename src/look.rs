@@ -106,7 +106,7 @@ impl Aspect {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Free => "Viewport",
+            Self::Free => "View",
             Self::Wide => "16:9",
             Self::Scope => "2.39:1",
             Self::Square => "1:1",
@@ -127,6 +127,7 @@ impl Aspect {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LookPreset {
+    Morning,
     Noon,
     GoldenHour,
     Overcast,
@@ -135,7 +136,8 @@ pub enum LookPreset {
 }
 
 impl LookPreset {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
+        Self::Morning,
         Self::Noon,
         Self::GoldenHour,
         Self::Overcast,
@@ -145,6 +147,7 @@ impl LookPreset {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Morning => "Morning",
             Self::Noon => "Noon",
             Self::GoldenHour => "Golden hour",
             Self::Overcast => "Overcast",
@@ -218,7 +221,7 @@ impl Default for Look {
             aspect: Aspect::Free,
             thirds: false,
         };
-        look.apply_preset(LookPreset::GoldenHour);
+        look.apply_preset(LookPreset::Morning);
         look
     }
 }
@@ -229,8 +232,9 @@ impl Look {
     pub fn apply_preset(&mut self, preset: LookPreset) {
         let (time, azimuth, sun, exposure, bloom, haze, temperature, saturation, contrast) =
             match preset {
+                LookPreset::Morning => (9.3, 118.0, 1.0, 13.7, 0.05, 0.02, 0.0, 1.06, 1.04),
                 LookPreset::Noon => (12.5, 160.0, 1.0, 15.0, 0.06, 0.03, 0.0, 1.0, 1.05),
-                LookPreset::GoldenHour => (17.7, 250.0, 1.0, 13.6, 0.12, 0.12, 0.12, 1.08, 1.1),
+                LookPreset::GoldenHour => (17.7, 250.0, 1.0, 13.6, 0.12, 0.12, 0.0, 1.08, 1.1),
                 LookPreset::Overcast => (13.0, 180.0, 0.18, 12.6, 0.05, 0.35, -0.08, 0.85, 0.95),
                 LookPreset::BlueHour => (18.75, 265.0, 1.0, 10.0, 0.18, 0.18, -0.15, 0.95, 1.08),
                 LookPreset::Interior => (15.5, 210.0, 1.0, 11.0, 0.16, 0.0, 0.05, 1.0, 1.06),
@@ -246,12 +250,31 @@ impl Look {
         self.tint = 0.0;
         self.saturation = saturation;
         self.contrast = contrast;
-        self.vignette = if preset == LookPreset::Interior {
-            0.25
-        } else {
-            0.18
+        self.vignette = match preset {
+            LookPreset::Interior => 0.25,
+            LookPreset::Morning => 0.08,
+            _ => 0.18,
         };
         self.light_shafts = preset == LookPreset::Interior;
+    }
+
+    /// Whether the look is on and not set aside by the flat view.
+    pub(crate) fn shown(&self, display: Option<&crate::rendering::DisplaySettings>) -> bool {
+        self.enabled && display.is_none_or(|d| d.shadows)
+    }
+
+    /// Turns the look on or off. It needs light and shadow, so it brings
+    /// them back from the flat view.
+    pub(crate) fn show(&mut self, on: bool, display: &mut crate::rendering::DisplaySettings) {
+        self.enabled = on;
+        display.shadows |= on;
+    }
+
+    /// Light thrown back by all that the sun shines on, in cd/m²: the light
+    /// of the sky alone is a deep blue that leaves dark things black.
+    pub(crate) fn fill(&self) -> f32 {
+        let high = (-self.sun_direction().y / 0.5).clamp(0.0, 1.0);
+        40.0 + 14000.0 * high * self.sun.max(0.0)
     }
 
     /// Direction the sunlight travels (from the sun into the scene).
@@ -289,6 +312,71 @@ pub(crate) struct Draft {
     medium: Option<Handle<ScatteringMedium>>,
 }
 
+/// The effects of the look that any camera showing the scene takes.
+pub(crate) fn effects(cam: &mut EntityCommands, look: &Look) {
+    if look.bloom > 0.0 {
+        cam.insert(Bloom {
+            intensity: look.bloom,
+            ..Bloom::NATURAL
+        });
+    } else {
+        cam.remove::<Bloom>();
+    }
+    if look.ambient_occlusion {
+        cam.insert(ScreenSpaceAmbientOcclusion::default());
+    } else {
+        cam.remove::<ScreenSpaceAmbientOcclusion>();
+    }
+    if look.contact_shadows {
+        cam.insert(ContactShadows::default());
+    } else {
+        cam.remove::<ContactShadows>();
+    }
+    if look.haze > 0.001 {
+        let visibility = 400.0 / (0.05 + look.haze * 8.0);
+        cam.insert(DistanceFog {
+            color: Color::srgb(0.62, 0.68, 0.76),
+            directional_light_color: Color::srgba(1.0, 0.86, 0.7, 0.5),
+            directional_light_exponent: 24.0,
+            falloff: FogFalloff::from_visibility_colors(
+                visibility,
+                Color::srgb(0.35, 0.4, 0.48),
+                Color::srgb(0.8, 0.84, 0.9),
+            ),
+        });
+    } else {
+        cam.remove::<DistanceFog>();
+    }
+    if look.vignette > 0.001 {
+        cam.insert(Vignette {
+            intensity: look.vignette,
+            ..default()
+        });
+    } else {
+        cam.remove::<Vignette>();
+    }
+    if look.aberration > 0.0001 {
+        cam.insert(ChromaticAberration {
+            intensity: look.aberration,
+            ..default()
+        });
+    } else {
+        cam.remove::<ChromaticAberration>();
+    }
+}
+
+/// Takes [`effects`] off again.
+pub(crate) fn plain(cam: &mut EntityCommands) {
+    cam.remove::<(
+        Bloom,
+        ScreenSpaceAmbientOcclusion,
+        ContactShadows,
+        DistanceFog,
+        Vignette,
+        ChromaticAberration,
+    )>();
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn apply_look(
     mut commands: Commands,
@@ -302,8 +390,9 @@ pub(crate) fn apply_look(
         With<ViewportCamera>,
     >,
     mut suns: Query<(Entity, &mut DirectionalLight, &mut Transform), Without<ViewportCamera>>,
+    display: Option<Res<crate::rendering::DisplaySettings>>,
 ) {
-    let active = look.enabled && *view.get() == ViewMode::Perspective;
+    let active = look.shown(display.as_deref()) && *view.get() == ViewMode::Perspective;
     if !active && !draft.active {
         return;
     }
@@ -413,44 +502,14 @@ pub(crate) fn apply_look(
     if hdri_active {
         cam.remove::<(AtmosphereSettings, AtmosphereEnvironmentMapLight)>();
     } else {
-        cam.insert((
+        // Only once: the light of the sky is worked out anew every time it
+        // is inserted, and is black until then.
+        cam.insert_if_new((
             AtmosphereSettings::default(),
             AtmosphereEnvironmentMapLight::default(),
         ));
     }
-    if look.bloom > 0.0 {
-        cam.insert(Bloom {
-            intensity: look.bloom,
-            ..Bloom::NATURAL
-        });
-    } else {
-        cam.remove::<Bloom>();
-    }
-    if look.ambient_occlusion {
-        cam.insert(ScreenSpaceAmbientOcclusion::default());
-    } else {
-        cam.remove::<ScreenSpaceAmbientOcclusion>();
-    }
-    if look.contact_shadows {
-        cam.insert(ContactShadows::default());
-    } else {
-        cam.remove::<ContactShadows>();
-    }
-    if look.haze > 0.001 {
-        let visibility = 400.0 / (0.05 + look.haze * 8.0);
-        cam.insert(DistanceFog {
-            color: Color::srgb(0.62, 0.68, 0.76),
-            directional_light_color: Color::srgba(1.0, 0.86, 0.7, 0.5),
-            directional_light_exponent: 24.0,
-            falloff: FogFalloff::from_visibility_colors(
-                visibility,
-                Color::srgb(0.35, 0.4, 0.48),
-                Color::srgb(0.8, 0.84, 0.9),
-            ),
-        });
-    } else {
-        cam.remove::<DistanceFog>();
-    }
+    effects(&mut cam, &look);
     if look.depth_of_field {
         cam.insert((
             DepthPrepass,
@@ -464,22 +523,6 @@ pub(crate) fn apply_look(
         ));
     } else {
         cam.remove::<DepthOfField>();
-    }
-    if look.vignette > 0.001 {
-        cam.insert(Vignette {
-            intensity: look.vignette,
-            ..default()
-        });
-    } else {
-        cam.remove::<Vignette>();
-    }
-    if look.aberration > 0.0001 {
-        cam.insert(ChromaticAberration {
-            intensity: look.aberration,
-            ..default()
-        });
-    } else {
-        cam.remove::<ChromaticAberration>();
     }
     *grading = ColorGrading::default();
     grading.global.temperature = look.temperature;
@@ -611,7 +654,7 @@ fn run_capture(
     if capture.requested && !capture.hiding() {
         capture.requested = false;
         if region.0.is_none() {
-            capture.status = Some("Nothing to capture: the viewport is hidden".into());
+            capture.status = Some("Nothing to capture: the view is hidden".into());
             return;
         }
         let mut hidden = Vec::new();

@@ -1,17 +1,16 @@
-//! The storey lift: a floating vertical Liquid Glass capsule stacked cleanly
-//! below the left tool dock to step up/down floors or add one on top.
-//! Page Up and Page Down do the same.
+//! The floors panel at the top left of the canvas: pick a floor, add one on
+//! top, show or hide the floors above. Page Up and Page Down step through them.
 
 use bevy::prelude::*;
 use bevy_egui::EguiContexts;
-use bevy_egui::egui::{self, Color32, FontId, Stroke, pos2, vec2};
+use bevy_egui::egui::{self, Color32, FontId, Stroke, vec2};
 use bevy_egui::input::EguiWantsInput;
 
-use super::LeftDockAnchor;
+use super::Canvas;
 use super::chrome::{
-    ACCENT_BRIGHT, CONTROL_RADIUS, DOCK_PADDING, MARGIN, MUTED, RAISED, RULE, TEXT, TOOL_SIZE,
-    show_glass_area,
+    ACCENT_FILL, CONTROL_RADIUS, LABEL, MUTED, RAISED, RULE, TEXT, show_glass_area,
 };
+use super::docks::INSET;
 use super::icons::{self, Icon};
 use crate::gizmo::GizmoInteraction;
 use crate::glass::{GlassKind, GlassSurfaces};
@@ -24,7 +23,14 @@ use crate::walls::{EdgeTool, WallDraw};
 enum Press {
     Up,
     Down,
+    Add,
+    To(u64),
 }
+
+const BUTTON: f32 = 50.0;
+/// Width of the whole panel.
+pub(super) const WIDTH: f32 = BUTTON + 14.0;
+const FLOOR: f32 = 34.0;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn floor_lift(
@@ -33,7 +39,7 @@ pub(super) fn floor_lift(
     mut history: ResMut<History>,
     mut ids: ResMut<ObjectIds>,
     mut glass: ResMut<GlassSurfaces>,
-    left_anchor: Res<LeftDockAnchor>,
+    canvas: Res<Canvas>,
     keys: Res<ButtonInput<KeyCode>>,
     wants: Res<EguiWantsInput>,
     (draw, gizmo, edge, capture, mass): (
@@ -56,7 +62,6 @@ pub(super) fn floor_lift(
         "Finish the current edit first"
     };
     let ctx = contexts.ctx_mut()?;
-    let screen = ctx.viewport_rect();
     let mut press = None;
     if !busy && !wants.wants_any_keyboard_input() {
         if keys.just_pressed(KeyCode::PageUp) {
@@ -66,96 +71,122 @@ pub(super) fn floor_lift(
         }
     }
 
-    let above = levels.neighbour(true).map(|r| r.name.clone());
-    let below = levels.neighbour(false).map(|r| r.name.clone());
-    let current = levels.current().clone();
-    let label = levels.label(current.id);
-    let stack: Vec<(u64, f32)> = levels.stack().iter().map(|r| (r.id, r.elevation)).collect();
-    let has_above = above.is_some();
+    let above = levels.neighbour(true).is_some();
+    // The highest floor first, as in the building.
+    let floors: Vec<_> = levels
+        .stack()
+        .into_iter()
+        .rev()
+        .map(|r| (r.id, levels.label(r.id), r.name.clone(), r.elevation))
+        .collect();
+    let active = levels.active;
+    let floor = levels.current().elevation;
     let mut show_above = levels.show_above;
+    // The active floor stays in sight when there are more than fit.
+    let seen = egui::Id::new("floors_seen");
+    let moved = ctx.data_mut(|data| {
+        let last = data.get_temp::<u64>(seen);
+        data.insert_temp(seen, active);
+        last != Some(active)
+    });
 
-    let height = 32.0 * 2.0 + 44.0 + 8.0 + 30.0 + 12.0;
-    let preferred_y = left_anchor.0 + 10.0;
-    let y = preferred_y.min((screen.bottom() - MARGIN - height).max(MARGIN));
-
+    let room = (canvas.0.height() - 2.0 * INSET - 118.0).max(FLOOR);
     show_glass_area(
         ctx,
         &mut glass,
         "floor_lift",
-        pos2(MARGIN, y),
+        canvas.0.min + vec2(INSET, INSET),
         egui::Align2::LEFT_TOP,
-        egui::Margin::same(DOCK_PADDING),
+        egui::Margin::symmetric(6, 7),
         GlassKind::Capsule,
         |ui| {
-            ui.set_width(TOOL_SIZE);
-            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-            ui.vertical(|ui| {
-                let up_hint = match &above {
-                    Some(name) => format!("Up to {name}  (Page Up)"),
-                    None => "Add a floor above  (Page Up)".to_owned(),
-                };
-                if lift_button(ui, true, has_above, !busy)
-                    .on_hover_text(up_hint)
-                    .on_disabled_hover_text(busy_hint)
-                    .clicked()
-                {
-                    press = Some(Press::Up);
-                }
-                floor_label(
-                    ui,
-                    &label,
-                    &current.name,
-                    current.elevation,
-                    &stack,
-                    current.id,
-                    show_above,
-                );
-                let down_hint = match &below {
-                    Some(name) => format!("Down to {name}  (Page Down)"),
-                    None => "This is the lowest floor".to_owned(),
-                };
-                if lift_button(ui, false, true, !busy && below.is_some())
-                    .on_hover_text(down_hint.clone())
-                    .on_disabled_hover_text(if busy {
-                        busy_hint.to_owned()
-                    } else {
-                        down_hint
-                    })
-                    .clicked()
-                {
-                    press = Some(Press::Down);
-                }
-                let rect = ui.allocate_space(vec2(TOOL_SIZE, 8.0)).1;
-                ui.painter().hline(
-                    rect.x_range().shrink(7.0),
-                    rect.center().y,
-                    Stroke::new(1.0, RULE),
-                );
-                let (rect, response) =
-                    ui.allocate_exact_size(vec2(TOOL_SIZE, 30.0), egui::Sense::click());
-                let response = response.on_hover_text(if show_above {
-                    "Floors above are shown. Click to hide them"
-                } else {
-                    "Floors above are hidden. Click to show them"
+            ui.set_width(BUTTON);
+            ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+            let (rect, _) = ui.allocate_exact_size(vec2(BUTTON, 20.0), egui::Sense::hover());
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Floors",
+                FontId::proportional(13.0),
+                LABEL,
+            );
+            let hint = if above {
+                "Add a floor on top"
+            } else {
+                "Add a floor on top  (Page Up)"
+            };
+            if button(
+                ui,
+                28.0,
+                "Add floor",
+                !busy,
+                false,
+                |painter, rect, color| {
+                    paint_icon(painter, rect, Icon::Plus, 20.0, color);
+                },
+            )
+            .on_hover_text(hint)
+            .on_disabled_hover_text(busy_hint)
+            .clicked()
+            {
+                press = Some(Press::Add);
+            }
+            egui::ScrollArea::vertical()
+                .max_height(room)
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    for (id, label, name, elevation) in &floors {
+                        let on = *id == active;
+                        let hidden = *elevation > floor + 1e-4 && !show_above;
+                        let response =
+                            button(ui, FLOOR, name, !busy, on, |painter, rect, color| {
+                                painter.text(
+                                    rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    label,
+                                    FontId::proportional(15.0),
+                                    if hidden {
+                                        color.gamma_multiply(0.55)
+                                    } else {
+                                        color
+                                    },
+                                );
+                            })
+                            .on_hover_text(format!(
+                                "{name}  ·  floor at {elevation:+.2} m  (Page Up / Page Down)"
+                            ))
+                            .on_disabled_hover_text(busy_hint);
+                        if on && moved {
+                            response.scroll_to_me(None);
+                        }
+                        if response.clicked() && !on {
+                            press = Some(Press::To(*id));
+                        }
+                    }
                 });
-                if response.hovered() {
-                    ui.painter().rect_filled(rect, CONTROL_RADIUS, RAISED);
-                }
-                let (icon, color) = if show_above {
-                    (Icon::Eye, ACCENT_BRIGHT)
-                } else {
-                    (Icon::EyeOff, MUTED)
-                };
-                icons::paint(
-                    ui.painter(),
-                    egui::Rect::from_center_size(rect.center(), vec2(17.0, 17.0)),
-                    icon,
-                    color,
-                );
-                if response.clicked() {
-                    show_above = !show_above;
-                }
-            });
+            let (rect, _) = ui.allocate_exact_size(vec2(BUTTON, 5.0), egui::Sense::hover());
+            ui.painter()
+                .hline(rect.x_range(), rect.center().y, Stroke::new(1.0, RULE));
+            let (icon, hint) = if show_above {
+                (Icon::Eye, "Floors above are shown. Click to hide them")
+            } else {
+                (Icon::EyeOff, "Floors above are hidden. Click to show them")
+            };
+            if button(
+                ui,
+                30.0,
+                "Show floors above",
+                true,
+                false,
+                |painter, rect, color| {
+                    paint_icon(painter, rect, icon, 20.0, color);
+                },
+            )
+            .on_hover_text(hint)
+            .clicked()
+            {
+                show_above = !show_above;
+            }
         },
     );
 
@@ -163,8 +194,9 @@ pub(super) fn floor_lift(
         levels.show_above = show_above;
     }
     match press {
-        Some(Press::Up) if !busy => {
-            if !levels.step(true) {
+        // Above the highest floor there is only a new one.
+        Some(key @ (Press::Up | Press::Add)) if !busy => {
+            if matches!(key, Press::Add) || !levels.step(true) {
                 let before = levels.clone();
                 levels.add_above(ids.next().0);
                 let after = levels.clone();
@@ -172,6 +204,12 @@ pub(super) fn floor_lift(
                     "Add floor",
                     vec![Change::Levels { before, after }],
                 ));
+            }
+        }
+        Some(Press::To(id)) if !busy => {
+            levels.active = id;
+            if let Some(row) = levels.rows.iter_mut().find(|r| r.id == id) {
+                row.visible = true;
             }
         }
         Some(Press::Down) if !busy => {
@@ -182,89 +220,33 @@ pub(super) fn floor_lift(
     Ok(())
 }
 
-/// The up or down arrow; up shows a plus when it adds a floor.
-fn lift_button(ui: &mut egui::Ui, up: bool, step: bool, enabled: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(
-        vec2(TOOL_SIZE, 32.0),
-        if enabled {
-            egui::Sense::click()
-        } else {
-            egui::Sense::hover()
-        },
-    );
-    let painter = ui.painter();
-    if enabled && response.hovered() {
-        painter.rect_filled(rect, CONTROL_RADIUS, RAISED);
-    }
-    let color = if !enabled {
-        MUTED.gamma_multiply(0.42)
-    } else if response.hovered() {
-        Color32::WHITE
-    } else {
-        TEXT
-    };
-    let icon = match (up, step) {
-        (true, true) => Icon::ChevronUp,
-        (true, false) => Icon::Plus,
-        _ => Icon::ChevronDown,
-    };
-    icons::paint(
-        painter,
-        egui::Rect::from_center_size(rect.center(), vec2(18.0, 18.0)),
-        icon,
-        color,
-    );
-    if enabled {
-        response
-    } else {
-        response.on_hover_cursor(egui::CursorIcon::NotAllowed)
-    }
+fn paint_icon(painter: &egui::Painter, rect: egui::Rect, icon: Icon, size: f32, color: Color32) {
+    let place = egui::Rect::from_center_size(rect.center(), vec2(size, size));
+    icons::paint(painter, place, icon, color);
 }
 
-/// The storey name, and a slab line per storey with the active one lit in azure.
-fn floor_label(
+fn button(
     ui: &mut egui::Ui,
-    label: &str,
+    height: f32,
     name: &str,
-    elevation: f32,
-    stack: &[(u64, f32)],
-    active: u64,
-    show_above: bool,
-) {
-    let (rect, response) = ui.allocate_exact_size(vec2(TOOL_SIZE, 44.0), egui::Sense::hover());
-    response.on_hover_text(format!("{name}  ·  floor at {elevation:+.2} m"));
-    let painter = ui.painter();
-    painter.text(
-        pos2(rect.center().x, rect.top() + 15.0),
-        egui::Align2::CENTER_CENTER,
-        label,
-        FontId::proportional(15.5),
-        Color32::WHITE,
-    );
-    let shown: Vec<_> = stack.iter().rev().take(7).collect();
-    let floor = stack
-        .iter()
-        .find(|(id, _)| *id == active)
-        .map_or(0.0, |(_, e)| *e);
-    let spacing = if shown.len() > 1 {
-        (13.0 / (shown.len() - 1) as f32).min(4.0)
-    } else {
-        0.0
-    };
-    let top = rect.top() + 29.0;
-    for (i, (id, e)) in shown.iter().enumerate() {
-        let y = top + i as f32 * spacing;
-        let (half, color) = if *id == active {
-            (9.0, ACCENT_BRIGHT)
-        } else if *e > floor + 1e-4 && !show_above {
-            (5.0, MUTED.gamma_multiply(0.4))
-        } else {
-            (5.0, MUTED)
-        };
-        painter.hline(
-            (rect.center().x - half)..=(rect.center().x + half),
-            y,
-            Stroke::new(2.0, color),
-        );
-    }
+    enabled: bool,
+    on: bool,
+    paint: impl FnOnce(&egui::Painter, egui::Rect, Color32),
+) -> egui::Response {
+    ui.add_enabled_ui(enabled, |ui| {
+        let (rect, response) = ui.allocate_exact_size(vec2(BUTTON, height), egui::Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, on, name)
+        });
+        let lit = response.hovered() || response.has_focus();
+        if on {
+            ui.painter().rect_filled(rect, CONTROL_RADIUS, ACCENT_FILL);
+        } else if lit {
+            ui.painter().rect_filled(rect, CONTROL_RADIUS, RAISED);
+        }
+        let color = if on || lit { TEXT } else { MUTED };
+        paint(ui.painter(), rect, color);
+        response
+    })
+    .inner
 }

@@ -495,6 +495,7 @@ mod tests {
                     .iter()
                     .map(|i| i - start as u32)
                     .collect(),
+                ..default()
             };
             geometry::tests::assert_manifold(&[added]);
         }

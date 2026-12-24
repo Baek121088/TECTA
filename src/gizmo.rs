@@ -82,6 +82,7 @@ impl Plugin for GizmoPlugin {
             .init_resource::<GizmoSpace>()
             .init_resource::<GizmoInteraction>()
             .init_resource::<GizmoHud>()
+            .init_resource::<GizmoGuest>()
             .add_systems(Startup, spawn_gizmo_rig)
             .add_systems(
                 Update,
@@ -91,7 +92,8 @@ impl Plugin for GizmoPlugin {
                 PostUpdate,
                 sync_gizmo_rig
                     .after(TransformSystems::Propagate)
-                    .after(CameraUpdateSystems),
+                    .after(CameraUpdateSystems)
+                    .after(crate::cameras::lend_view),
             )
             .add_systems(
                 EguiPrimaryContextPass,
@@ -115,7 +117,7 @@ impl GizmoMode {
         match self {
             Self::Translate => "Move",
             Self::Rotate => "Rotate",
-            Self::Scale => "Scale",
+            Self::Scale => "Size",
         }
     }
 
@@ -149,7 +151,7 @@ impl GizmoSpace {
     pub fn label(self) -> &'static str {
         match self {
             Self::World => "World",
-            Self::Local => "Local",
+            Self::Local => "Own",
         }
     }
 }
@@ -174,6 +176,29 @@ impl GizmoInteraction {
     pub fn wants_pointer(&self) -> bool {
         self.hovered.is_some() || self.is_dragging() || self.other_hover
     }
+}
+
+/// What another tool gives the gizmo to move instead of whole objects:
+/// chosen points of a shape. The tool sets the place and moves its points by
+/// what comes back.
+#[derive(Resource, Default)]
+pub(crate) struct GizmoGuest {
+    /// Where the gizmo stands, and axes of its own for local space.
+    pub place: Option<(Vec3, Quat)>,
+    /// A drag that starts on the points themselves, at this cursor.
+    pub grab: Option<(Vec2, Grab)>,
+    /// How far things have moved, in world space, since the drag began.
+    pub moved: Option<bevy::math::Affine3A>,
+    /// The drag has just ended: true to keep it.
+    pub done: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Grab {
+    /// Any way, as the view faces.
+    Free,
+    /// Along its own Y axis.
+    Along,
 }
 
 /// A grabbable part of the gizmo. `Plane(i)` is the plane normal to axis `i`.
@@ -223,6 +248,8 @@ struct Frame {
     rotation: Quat,
     /// World length of an axis; keeps the gizmo GIZMO_PX long on screen.
     size: f32,
+    /// Only the arrows: an ornament itself is dragged, over what it stands on.
+    arrows: bool,
 }
 
 impl Frame {
@@ -252,6 +279,8 @@ struct Drag {
     start_cursor: Vec2,
     motion: DragMotion,
     targets: Vec<Target>,
+    /// It moves the guest, not objects.
+    guest: bool,
     /// Live drag telemetry for visual feedback and numeric HUD.
     delta_world: Vec3,
     angle_rad: f32,
@@ -290,7 +319,13 @@ struct Target {
 type SelectedQuery<'w, 's> = Query<
     'w,
     's,
-    (Entity, &'static GlobalTransform, &'static Selected),
+    (
+        Entity,
+        &'static GlobalTransform,
+        &'static Selected,
+        Option<&'static crate::mass::Mass>,
+        Has<ChildOf>,
+    ),
     (
         Without<Wall>,
         Without<crate::walls::fixtures::WallFixture>,
@@ -364,6 +399,8 @@ struct DragHud {
     handle: Handle,
     mode: GizmoMode,
     start_frame: Frame,
+    /// Along the direction of what the guest holds, not a named axis.
+    out: bool,
     delta_world: Vec3,
     angle_rad: f32,
     start_radial: Option<Vec3>,
@@ -497,8 +534,13 @@ fn mode_shortcuts(
     mouse: Res<ButtonInput<MouseButton>>,
     egui_input: Res<EguiWantsInput>,
     interaction: Res<GizmoInteraction>,
+    carried: Option<Res<crate::ornament::Carried>>,
     mut mode: ResMut<GizmoMode>,
 ) {
+    // R turns an ornament on its way into the scene.
+    if carried.is_some_and(|c| c.1) {
+        return;
+    }
     // W/E fly while RMB is held; modifiers belong to other shortcuts.
     let modifiers = [
         KeyCode::ControlLeft,
@@ -537,12 +579,13 @@ fn interact(
     parents: Query<&ChildOf>,
     globals: Query<&GlobalTransform>,
     // Grouped: systems take at most 16 parameters.
-    (bounds, objects, snapping, mut history, tool): (
+    (bounds, objects, snapping, mut history, tool, mut guest): (
         Query<&Aabb>,
         Query<&ObjectId>,
         Res<Snapping>,
         ResMut<History>,
         Res<EditorTool>,
+        ResMut<GizmoGuest>,
     ),
     mut ray_cast: MeshRayCast,
     mut transforms: Query<&mut Transform>,
@@ -551,7 +594,14 @@ fn interact(
     let cursor = window.cursor_position();
 
     if let Some(drag) = &mut interaction.drag {
+        if drag.guest && guest.place.is_none() {
+            interaction.drag = None;
+            return;
+        }
         if keys.just_pressed(KeyCode::Escape) {
+            if drag.guest {
+                guest.done = Some(false);
+            }
             for target in &drag.targets {
                 if let Ok(mut transform) = transforms.get_mut(target.entity) {
                     *transform = target.local;
@@ -563,6 +613,11 @@ fn interact(
         // Release (or focus loss, which releases all buttons) commits the
         // whole drag as one undoable transaction.
         if !mouse.pressed(MouseButton::Left) {
+            if drag.guest {
+                guest.done = Some(true);
+                interaction.drag = None;
+                return;
+            }
             let changes = drag
                 .targets
                 .iter()
@@ -583,7 +638,7 @@ fn interact(
         if let (Some(cursor), Some(ray)) = (cursor, ray) {
             let snapping = (!snapping::bypass_held(&keys)).then_some(*snapping);
             let surface = snapping
-                .filter(|s| s.surface && drag.mode == GizmoMode::Translate)
+                .filter(|s| s.surface && drag.mode == GizmoMode::Translate && !drag.guest)
                 .and_then(|_| {
                     let is_surface = |entity: Entity| {
                         objects.contains(entity) && !drag.targets.iter().any(|t| t.entity == entity)
@@ -596,13 +651,17 @@ fn interact(
                         .first()
                         .map(|(_, hit)| (hit.point, hit.normal))
                 });
-            update_drag(drag, cursor, ray, snapping, surface, &mut transforms);
+            let moved = update_drag(drag, cursor, ray, snapping, surface, &mut transforms);
+            if drag.guest && moved.is_some() {
+                guest.moved = moved;
+            }
         }
         return;
     }
+    let grab = guest.grab.take();
 
     interaction.hovered = None;
-    let usable = *tool == EditorTool::Select
+    let usable = (*tool == EditorTool::Select || guest.place.is_some())
         && !interaction.other_hover
         && !interaction.other_drag
         && region.contains_cursor(&window)
@@ -611,48 +670,77 @@ fn interact(
     let Some(cursor) = cursor.filter(|_| usable) else {
         return;
     };
-    let Some(frame) = selection_frame(&selected, *mode, *space, camera, camera_transform) else {
+    // Taking hold of the points themselves always moves them.
+    let mode = if grab.is_some() {
+        GizmoMode::Translate
+    } else {
+        *mode
+    };
+    let Some(frame) = gizmo_frame(&guest, &selected, mode, *space, camera, camera_transform) else {
         return;
     };
-    let shapes = handle_shapes(&frame, *mode, camera, camera_transform);
-    let Some((handle, grab)) = hit_test(&shapes, cursor, camera, camera_transform) else {
-        return;
+    let (frame, handle, at, cursor) = if let Some((from, grab)) = grab {
+        let own = guest.place.map_or(frame.rotation, |(_, r)| r);
+        let handle = match grab {
+            Grab::Free => Handle::Center,
+            Grab::Along => Handle::Axis(1),
+        };
+        let rotation = if grab == Grab::Along {
+            own
+        } else {
+            frame.rotation
+        };
+        (Frame { rotation, ..frame }, handle, frame.pivot, from)
+    } else {
+        let shapes = handle_shapes(&frame, mode, camera, camera_transform);
+        let Some((handle, at)) = hit_test(&shapes, cursor, camera, camera_transform) else {
+            return;
+        };
+        interaction.hovered = Some(handle);
+        if !mouse.just_pressed(MouseButton::Left) {
+            return;
+        }
+        (frame, handle, at, cursor)
     };
-    interaction.hovered = Some(handle);
-
-    if !mouse.just_pressed(MouseButton::Left) {
-        return;
-    }
     let Ok(ray) = camera.viewport_to_world(camera_transform, cursor) else {
         return;
     };
-    let Some(motion) = start_motion(&frame, *mode, handle, grab, ray, camera, camera_transform)
-    else {
+    let Some(motion) = start_motion(&frame, mode, handle, at, ray, camera, camera_transform) else {
         return;
     };
-    let start_radial = match (*mode, handle) {
+    let start_radial = match (mode, handle) {
         (GizmoMode::Rotate, Handle::Axis(i)) => {
             let axis = frame.axis(i);
             let raw = match &motion {
                 DragMotion::RingPlane { last, .. } => *last,
-                _ => grab - frame.pivot,
+                _ => at - frame.pivot,
             };
             let proj = raw - axis * raw.dot(axis);
             (proj.length_squared() > 1e-8).then(|| proj.normalize())
         }
         _ => None,
     };
-    let targets = drag_targets(
-        &selected,
-        &parents,
-        &globals,
-        &bounds,
-        &objects,
-        &transforms,
-    );
+    let own = guest.place.is_some();
+    let targets = if own {
+        Vec::new()
+    } else {
+        drag_targets(
+            &selected,
+            &parents,
+            &globals,
+            &bounds,
+            &objects,
+            &transforms,
+        )
+    };
+    if own {
+        guest.moved = Some(bevy::math::Affine3A::IDENTITY);
+        guest.done = None;
+    }
     interaction.drag = Some(Drag {
         handle,
-        mode: *mode,
+        guest: own,
+        mode,
         frame,
         start_cursor: cursor,
         motion,
@@ -664,6 +752,26 @@ fn interact(
     });
 }
 
+/// Where the gizmo stands: with its guest, or at the selection.
+fn gizmo_frame(
+    guest: &GizmoGuest,
+    selected: &SelectedQuery,
+    mode: GizmoMode,
+    space: GizmoSpace,
+    camera: &Camera,
+    camera_transform: &GlobalTransform,
+) -> Option<Frame> {
+    let Some((pivot, own)) = guest.place else {
+        return selection_frame(selected, mode, space, camera, camera_transform);
+    };
+    let rotation = if space == GizmoSpace::Local {
+        own
+    } else {
+        Quat::IDENTITY
+    };
+    frame_at(pivot, rotation, camera, camera_transform)
+}
+
 /// Gizmo placement for the current selection, or `None` with nothing selected.
 fn selection_frame(
     selected: &SelectedQuery,
@@ -672,12 +780,12 @@ fn selection_frame(
     camera: &Camera,
     camera_transform: &GlobalTransform,
 ) -> Option<Frame> {
-    let (_, primary, _) = selected.iter().max_by_key(|(_, _, s)| s.0)?;
+    let (_, primary, _, mass, inside) = selected.iter().max_by_key(|item| item.2.0)?;
     // One object: its origin. Several: the center of their origins.
     let (min, max) =
         selected
             .iter()
-            .fold((Vec3::MAX, Vec3::MIN), |(min, max), (_, transform, _)| {
+            .fold((Vec3::MAX, Vec3::MIN), |(min, max), (_, transform, ..)| {
                 let p = transform.translation();
                 (min.min(p), max.max(p))
             });
@@ -687,6 +795,20 @@ fn selection_frame(
     } else {
         Quat::IDENTITY
     };
+    let mut frame = frame_at(pivot, rotation, camera, camera_transform)?;
+    frame.arrows = mode == GizmoMode::Translate
+        && selected.iter().count() == 1
+        && !inside
+        && mass.is_some_and(|m| m.ornament.is_some());
+    Some(frame)
+}
+
+fn frame_at(
+    pivot: Vec3,
+    rotation: Quat,
+    camera: &Camera,
+    camera_transform: &GlobalTransform,
+) -> Option<Frame> {
     // Pixels per meter at the pivot, valid for perspective and orthographic.
     let origin = camera.world_to_viewport(camera_transform, pivot).ok()?;
     let up = camera
@@ -697,6 +819,7 @@ fn selection_frame(
         pivot,
         rotation,
         size: GIZMO_PX / px_per_meter,
+        arrows: false,
     })
 }
 
@@ -746,7 +869,7 @@ fn handle_shapes(
                         area: None,
                     });
                 }
-                if frame.axis(i).dot(view).abs() >= EDGE_ON {
+                if !frame.arrows && frame.axis(i).dot(view).abs() >= EDGE_ON {
                     let (u, v) = frame.plane_axes(i);
                     let corner = |a: f32, b: f32| pivot + (u * a + v * b) * size;
                     let square = [
@@ -762,7 +885,7 @@ fn handle_shapes(
                     });
                 }
             }
-            {
+            if !frame.arrows {
                 // Screen-facing hit area around the crystal center orb.
                 let (right, up) = (*camera_transform.right(), *camera_transform.up());
                 let h = size * 0.095;
@@ -964,7 +1087,7 @@ fn drag_targets(
                 .iter_ancestors(*entity)
                 .any(|ancestor| selected.contains(ancestor))
         })
-        .filter_map(|(entity, global, _)| {
+        .filter_map(|(entity, global, ..)| {
             Some(Target {
                 entity,
                 id: *ids.get(entity).ok()?,
@@ -990,8 +1113,9 @@ fn drag_targets(
         .collect()
 }
 
-/// Applies the drag to the targets. `snapping` is `None` while bypassed;
-/// `surface` is the hit point and normal under the cursor for surface snapping.
+/// Applies the drag to the targets and tells how far it has gone. `snapping`
+/// is `None` while bypassed; `surface` is the hit point and normal under the
+/// cursor for surface snapping.
 fn update_drag(
     drag: &mut Drag,
     cursor: Vec2,
@@ -999,7 +1123,7 @@ fn update_drag(
     snapping: Option<Snapping>,
     surface: Option<(Vec3, Vec3)>,
     transforms: &mut Query<&mut Transform>,
-) {
+) -> Option<bevy::math::Affine3A> {
     let frame = drag.frame;
     let cursor_delta = cursor - drag.start_cursor;
 
@@ -1012,17 +1136,13 @@ fn update_drag(
     let edit = match (&mut drag.motion, drag.handle) {
         (DragMotion::Axis { start }, Handle::Axis(i)) => {
             let axis = frame.axis(i);
-            let Some(t) = ray_line_param(ray, frame.pivot, axis) else {
-                return;
-            };
+            let t = ray_line_param(ray, frame.pivot, axis)?;
             let mut along = [0.0; 3];
             along[i] = t - *start;
             Edit::Move(snap_move(&frame, along, [i], snapping))
         }
         (DragMotion::Plane { start }, Handle::Plane(i)) => {
-            let Some(hit) = ray_plane_hit(ray, frame.pivot, frame.axis(i)) else {
-                return;
-            };
+            let hit = ray_plane_hit(ray, frame.pivot, frame.axis(i))?;
             let along = (frame.rotation.inverse() * (hit - *start)).to_array();
             Edit::Move(snap_move(
                 &frame,
@@ -1032,9 +1152,7 @@ fn update_drag(
             ))
         }
         (DragMotion::ViewPlane { start, normal }, Handle::Center) => {
-            let Some(hit) = ray_plane_hit(ray, frame.pivot, *normal) else {
-                return;
-            };
+            let hit = ray_plane_hit(ray, frame.pivot, *normal)?;
             // Moves on all three axes; each one snaps.
             let along = (frame.rotation.inverse() * (hit - *start)).to_array();
             Edit::Move(snap_move(&frame, along, [0, 1, 2], snapping))
@@ -1080,7 +1198,7 @@ fn update_drag(
             }
             Edit::Resize(factors, factor)
         }
-        _ => return,
+        _ => return None,
     };
     // Surface snapping replaces the constrained move: the selection's
     // bounds rest on the surface under the cursor.
@@ -1138,6 +1256,19 @@ fn update_drag(
             *transform = local;
         }
     }
+    use bevy::math::Affine3A;
+    let about = |by: Affine3A| {
+        Affine3A::from_translation(frame.pivot) * by * Affine3A::from_translation(-frame.pivot)
+    };
+    Some(match edit {
+        Edit::Move(delta) => Affine3A::from_translation(delta),
+        Edit::Turn(turn, _) => about(Affine3A::from_quat(turn)),
+        Edit::Resize(factors, _) => about(
+            Affine3A::from_quat(frame.rotation)
+                * Affine3A::from_scale(factors)
+                * Affine3A::from_quat(frame.rotation.inverse()),
+        ),
+    })
 }
 
 /// World move from per-axis amounts in gizmo space, snapping the `moving`
@@ -1198,8 +1329,7 @@ fn sync_gizmo_rig(
     mode: Res<GizmoMode>,
     space: Res<GizmoSpace>,
     interaction: Res<GizmoInteraction>,
-    capture: Res<Capture>,
-    tool: Res<EditorTool>,
+    (capture, tool, guest): (Res<Capture>, Res<EditorTool>, Res<GizmoGuest>),
     camera: Single<(&Camera, &GlobalTransform), With<ViewportCamera>>,
     selected: SelectedQuery,
     mut hud: ResMut<GizmoHud>,
@@ -1229,7 +1359,7 @@ fn sync_gizmo_rig(
         }
     };
 
-    if *tool != EditorTool::Select || capture.hiding() {
+    if (*tool != EditorTool::Select && guest.place.is_none()) || capture.hiding() {
         hide_all(&mut parts);
         hud.active = false;
         hud.frame = None;
@@ -1239,8 +1369,14 @@ fn sync_gizmo_rig(
 
     let (camera, camera_transform) = *camera;
     let active_mode = interaction.drag.as_ref().map_or(*mode, |drag| drag.mode);
-    let Some(frame) = selection_frame(&selected, active_mode, *space, camera, camera_transform)
-    else {
+    let Some(frame) = gizmo_frame(
+        &guest,
+        &selected,
+        active_mode,
+        *space,
+        camera,
+        camera_transform,
+    ) else {
         hide_all(&mut parts);
         hud.active = false;
         hud.frame = None;
@@ -1256,6 +1392,9 @@ fn sync_gizmo_rig(
         handle: d.handle,
         mode: d.mode,
         start_frame: d.frame,
+        out: d.guest
+            && d.handle == Handle::Axis(1)
+            && d.frame.rotation.angle_between(Quat::IDENTITY) > 1e-3,
         delta_world: d.delta_world,
         angle_rad: d.angle_rad,
         start_radial: d.start_radial,
@@ -1340,7 +1479,7 @@ fn sync_gizmo_rig(
                     show_part(entity, mat, t, st, 1.0, 0.00015, true);
                 }
 
-                if frame.axis(i).dot(view).abs() >= EDGE_ON {
+                if !frame.arrows && frame.axis(i).dot(view).abs() >= EDGE_ON {
                     let st = state_of(Handle::Plane(i));
                     let plane_rot = frame.rotation * plane_orientation(i);
                     let t = Transform {
@@ -1368,15 +1507,17 @@ fn sync_gizmo_rig(
                 rotation: frame.rotation,
                 scale: Vec3::splat(frame.size * orb_scale),
             };
-            show_part(
-                rig.center_orb.0,
-                &rig.center_orb.1,
-                orb_t,
-                center_state,
-                if center_state > 0.5 { 0.85 } else { 0.62 },
-                0.00028,
-                false,
-            );
+            if !frame.arrows {
+                show_part(
+                    rig.center_orb.0,
+                    &rig.center_orb.1,
+                    orb_t,
+                    center_state,
+                    if center_state > 0.5 { 0.85 } else { 0.62 },
+                    0.00028,
+                    false,
+                );
+            }
         }
         GizmoMode::Rotate => {
             // Subtle frosted Liquid-Crystal trackball sphere framing the rings.
@@ -1498,7 +1639,8 @@ fn draw_gizmo_overlay(
                     painter.line_segment([s, c], Stroke::new(2.0, accent));
                 }
                 let signed = drag.delta_world.dot(axis);
-                let text = format!("{}  {:+.3} m", ["X", "Y", "Z"][i], signed);
+                let name = if drag.out { "Out" } else { ["X", "Y", "Z"][i] };
+                let text = format!("{name}  {signed:+.3} m");
                 paint_gizmo_pill(ctx, &mut glass, ppp, accent, &text, project(frame.pivot));
             }
             (GizmoMode::Translate, Handle::Plane(i)) => {
@@ -1602,7 +1744,7 @@ fn draw_gizmo_overlay(
             let label = hovered.short_label(hud.mode);
             let accent = hovered.accent();
             let galley =
-                painter.layout_no_wrap(label.to_owned(), FontId::proportional(11.0), accent);
+                painter.layout_no_wrap(label.to_owned(), FontId::proportional(12.5), accent);
             let pill = egui::Rect::from_center_size(pos, galley.size() + vec2(14.0, 6.0));
             painter.rect_filled(
                 pill,
@@ -1665,7 +1807,7 @@ fn paint_gizmo_pill(
                     ui.label(
                         egui::RichText::new(text)
                             .monospace()
-                            .size(12.0)
+                            .size(13.0)
                             .color(Color32::from_rgb(245, 248, 255)),
                     );
                 });

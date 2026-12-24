@@ -323,7 +323,7 @@ fn finish(world: &mut World, scripts: &mut Scripts, end: Option<End>) {
 }
 
 /// Keeps unsaved text when TECTA closes.
-fn leave(mut exits: MessageReader<AppExit>, mut scripts: ResMut<Scripts>) {
+pub(crate) fn leave(mut exits: MessageReader<AppExit>, mut scripts: ResMut<Scripts>) {
     if exits.read().next().is_some() {
         scripts.keep_draft();
         // Ends the process with it.

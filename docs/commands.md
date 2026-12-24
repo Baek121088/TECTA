@@ -44,7 +44,7 @@ MCP tool names cannot be relied on to contain dots, so the MCP layer offers
 | Surfaces, Assets, Materials, Place, Modules buttons | — open panels; see below | | n/a | UI |
 | Camera projection: Perspective, Top, Front, Right (Alt+G/J/H/K) | `view.set_mode` (read: `view.get`) | `mode` | n/a | 2 |
 | Camera switcher: editor / scene camera, preview mode, PiP | `view.set_camera` | `id` or `editor`, `preview` (`viewport`, `pip`) | n/a | 2 |
-| Shading: shuffle colors, Random, Material, Shadows | `view.set_display` | `colors`, `shuffle`, `shadows` | n/a | 2 |
+| Shading: shuffle colors, Random, Material, Shadows, Grid | `view.set_display` | `colors`, `shuffle`, `shadows`, `grid` | n/a | 2 |
 | Cinematic toggle | `look.set` | `enabled` | no | 2 |
 | Capture clean viewport PNG | `view.capture` | `position`, `target`, `width`, `height`, `path`, `overwrite` | n/a | 1 |
 | Gizmo mode Move / Rotate / Scale (W/E/R) | — pointer mode; commands take values directly | | n/a | UI |
@@ -54,8 +54,8 @@ MCP tool names cannot be relied on to contain dots, so the MCP layer offers
 
 ## Tool rail (`src/workspace.rs`)
 
-Select, Wall, Edge, Mass, Opening, Roof, Roof part, Array and Fence switch the
-pointer tool (also `M`, `O`, `U`, `T`, `P`, `B`). A command does not need a
+Select, Wall, Edge, Mass, Opening, Roof, Roof part, Array, Paint, Edit shape
+and Fence switch the pointer tool (also `M`, `O`, `U`, `T`, `P`, `B`, `C`, `D`). A command does not need a
 tool to be active, so switching has no command (stage `UI`). What each tool
 does is listed in its own section.
 
@@ -96,18 +96,20 @@ by `wall` + `slot`, not by an object id.
 | UI action | Command | Parameters | Undo today | Stage |
 |---|---|---|---|---|
 | Click a wall to cut; head 1–5; width, height, sill, rise, count, spacing, orders, step, ring, sill ledge, louvres, balcony (out, rail), niche + depth | `opening.create` | `wall`, `at`, those fields, `face` | yes | 1 |
-| Edit the picked opening (bar) / drag to slide | `opening.update` | `wall`, `slot`, fields | yes | 1 |
+| Edit the picked opening (bar) / drag to slide it along and up | `opening.update` | `wall`, `slot`, fields | yes | 1 |
 | Delete (button or key) | `opening.delete` | `wall`, `slot` | yes | 1 |
 | Flip | `opening.update` | `face` | yes | 1 |
 | Even (spread the row) | `opening.update` | `even: true` | yes | 1 |
 | (read the openings of a wall) | `object.get` on the wall | | n/a | 1 |
+| Padlock beside the sill (new openings keep that height) | — a script gives the `sill` itself | | n/a | UI |
 
 ## Windows & doors objects (`walls/fixtures.rs`)
 
 | UI action | Command | Parameters | Undo today | Stage |
 |---|---|---|---|---|
 | + Window / + Door on the selected wall | `fixture.create` | `wall`, `kind`, `at`, `width`, `height`, `sill`, `depth`, `align`, `frame_width`, `face`, `hinge`, `swing` | yes | 1 |
-| Kind, Along, Width, Height, Sill, Depth, Align, Frame, Front face, Hinge, Swing | `fixture.update` | `id`, fields | yes | 1 |
+| Kind, Along, Width, Height, Sill, Depth, Align, Frame, Front face, Hinge, Swing; dragging a selected one over its wall | `fixture.update` | `id`, fields | yes | 1 |
+| Style list; the settings under it; a window dragged from the Asset library | `fixture.create`, `fixture.update` | `design` (`casement`, `tracery`, `rose`, or `plain`), `settings` (by key, as `object.get` lists them) | yes | 1 |
 | Anchor X/Y/Z (imported assets only) | `fixture.update` | `anchor` | yes | 1 |
 | Delete / duplicate | `object.*` | | yes | 1 |
 
@@ -147,27 +149,43 @@ by `wall` + `slot`, not by an object id.
 | Inspect (I), face measurements | `mass.inspect` | `id`, `face`, `offset`, `limit` | n/a | 2 |
 | Frame mass | — moves the editor camera only | | n/a | UI |
 
-## Ornaments (Mass tool, `ornament_bar.rs`)
+## Editing a shape (Edit shape tool, `shape_bar.rs`)
 
 | UI action | Command | Parameters | Undo today | Stage |
 |---|---|---|---|---|
-| Choose any part in the ornament bar (kinds below) and place it | `ornament.kinds`, `ornament.create` | `kind`, `at`, `to`, `rotation_deg`, `lift`, `level`, `settings` | yes (placement) | 2 |
-| Edit the selected ornament's dimensions, profiles and pattern | `ornament.update` | `id`, `settings` | yes | 2 |
+| Drag points, edges or faces; gizmo W / E / R | `mass.transform` | `id`; `points`, `edges`, `faces`; `move`, `rotate`, `scale`, `pivot` | yes | 1 |
+| Pull out, Cut, Merge, Round, Flatten, Fill, Remove | `mass.edit` | `id`, `op` (`extrude`, `cut`, `merge`, `round`, `flatten`, `fill`, `remove`); `points`, `edges`, `faces`; `distance`, `width`, `segments` | yes | 1 |
+| Soft edges, Smooth | `mass.finish` | `id`, `round`, `smooth` | yes | 1 |
+| Make an editable copy | `object.editable_copy` | `id` | yes | 1 |
+| Bring original back | `object.bring_back` | `id` | yes | 1 |
+
+Numbers of points, edges and faces come from `mass.inspect`. An edit can
+renumber them: the answer names what is picked afterwards under `picked`.
+
+## Ornaments (Asset library, Ornament panel, `ornament_bar.rs`, `ornament/place.rs`)
+
+| UI action | Command | Parameters | Undo today | Stage |
+|---|---|---|---|---|
+| Drag a part (kinds below) from the Asset library onto a wall, roof or floor | `ornament.kinds`, `ornament.create` | `kind`, `at`, `to`, `rotation_deg`, `lift`, `level`, `settings` | yes (placement) | 2 |
+| Ornament panel: the selected one's dimensions, profiles and pattern | `ornament.update` | `id`, `settings` | yes | 2 |
 | Assign main or secondary ornament material | `material.assign` | `ids`, `material`, `slot` | yes | 1 |
-| Move, rotate, scale, delete or duplicate an ornament as a mass | `object.*` | see Selection and hierarchy | yes | 1 |
+| Drag it over surfaces; From floor, Size; move, rotate, scale, delete or duplicate | `object.*` | see Selection and hierarchy | yes | 1 |
 | Edit ornament faces and convert to a free mass | mass face edit commands above | `id`, face or edge, amount | yes | 2 |
 
 The kinds are read from the parts' own tables, so `ornament.kinds` is the full
 and current list, with every setting's key, range and default. A kind's name is
 given in lower case. "Second material" is what `material.assign` with
-`slot: "secondary"` paints, where the part's settings give it one.
+`slot: "secondary"` paints, where the part's settings give it one. A part made
+by `ornament.create` gets materials that suit it. Tracery and rose windows
+belong in a wall: use `fixture.create` with `design`. The kind `window` makes
+the same stonework standing by itself, as in older projects.
 
-| `kind` | Ornament bar | Second material |
+| `kind` | In the library | Second material |
 |---|---|---|
 | `spire` | Spire | — |
 | `buttress` | Flying buttress | — |
 | `vault` | Rib vault | — |
-| `window` | Tracery window | Glass (when glazed) |
+| `window` | — (commands only) | Glass (when glazed) |
 | `balcony` | Balcony (`style` iron or stone) | Iron (iron style) |
 | `frenchwindow` | French window | Glass (when glazed) |
 | `dormer` | Stone dormer | Glass (when glazed) |
@@ -228,6 +246,7 @@ in the Modules & Arrays window).
 | Assign Exterior / Interior / Top / Bottom / Frame / Glass / to selected; drag a swatch onto an object | `material.assign` | `ids`, `material`, `slot` | yes | 1 |
 | Per-assignment Tile, Rotation, Scale, Offset | `material.assign` | `tiling`, `rotation_deg`, `scale`, `offset` | yes | 1 |
 | Clear | `material.clear` | `ids`, `slot` | yes | 1 |
+| Paint tool: one face, pattern Size and Turn, Remove | `material.assign`, `material.clear` | `ids`, `face` (from `mass.inspect`) or, for walls, `part` (`start`, `end`, `top`, `bottom`, `reveals`); for windows with a design, `part` (`stone`, `metal`, `cloth`) | yes | 1 |
 | + New | `material.create` | `name`, properties | **no → added** | 1 |
 | Duplicate | `material.create` | `copy_of` | **no → added** | 1 |
 | Name, base color, roughness, metallic, opacity, alpha mode, cutoff, emissive, strength, scale, six texture maps | `material.update` | `id`, properties | **no → added** | 1 |

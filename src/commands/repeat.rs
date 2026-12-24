@@ -263,7 +263,7 @@ fn update(ctx: &mut Ctx, args: &Args) -> Result<Outcome, Error> {
     let before = ctx.world.get::<SmartArray>(e).unwrap().clone();
     let mut after = before.clone();
     set_array(&mut after, args)?;
-    ctx.label("Edit array");
+    ctx.label("Edit repeat");
     if after != before {
         ctx.apply(Change::SmartArray {
             id: ObjectId(id),
@@ -297,7 +297,7 @@ fn dissolve(ctx: &mut Ctx, args: &Args) -> Result<Outcome, Error> {
     }
     let ids: Vec<u64> = members.iter().map(|m| m.id.0).collect();
     let gone = super::objects::snapshots(ctx, &[(ObjectId(id), e)]);
-    ctx.label("Make array real");
+    ctx.label("Separate the copies");
     ctx.apply(Change::Delete(gone));
     ctx.apply(Change::Create(members));
     Ok(json!({ "ids": ids }).into())

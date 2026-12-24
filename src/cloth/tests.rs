@@ -242,7 +242,7 @@ fn bake_undo_restores_pose_and_redo_does_not_share_live_mesh() {
     app.world_mut()
         .resource_mut::<History>()
         .record(Transaction::new(
-            "Bake cloth",
+            "Freeze cloth",
             vec![Change::Cloth {
                 id,
                 before: State::Live(pose.clone()),

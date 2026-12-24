@@ -1,14 +1,14 @@
-//! The stair row at the foot of the viewport, in the Mass tool: the picked
+//! The stair row above the tools, in the Mass tool: the picked
 //! stair's settings (edited live, one undo step per change) or, while a
 //! Stair or Spiral shape is chosen, those of the next one drawn.
 
 use bevy::prelude::*;
 use bevy_egui::EguiContexts;
-use bevy_egui::egui::{self, pos2};
+use bevy_egui::egui;
 
-use super::chrome::{ACCENT_BRIGHT, MUTED, show_glass_area};
-use crate::camera::SafeViewport;
-use crate::glass::{GlassKind, GlassSurfaces};
+use super::chrome::{ACCENT_BRIGHT, MUTED};
+use super::docks;
+use crate::glass::GlassSurfaces;
 use crate::look::Capture;
 use crate::mass::{Mass, MassDefaults, MassEdit, MassShape, Target};
 use crate::stairs::{Stair, StairEdit, StairKind, StairRequest, steps_for};
@@ -40,8 +40,7 @@ pub(super) fn stair_bar(
     mass_edit: Res<MassEdit>,
     masses: Query<&Mass>,
     mut stairs: ResMut<StairEdit>,
-    (safe, mut glass, capture, levels): (
-        Res<SafeViewport>,
+    (mut glass, capture, levels): (
         ResMut<GlassSurfaces>,
         Res<Capture>,
         Res<crate::levels::Levels>,
@@ -62,9 +61,6 @@ pub(super) fn stair_bar(
     if picked.is_none() && !drawing {
         return Ok(());
     }
-    let Some(viewport) = safe.0 else {
-        return Ok(());
-    };
     let ctx = contexts.ctx_mut()?;
     let busy = mass_edit.busy();
     let note = stairs.note.clone();
@@ -79,17 +75,8 @@ pub(super) fn stair_bar(
     }
     let mut commit = false;
     let mut cut = false;
-    show_glass_area(
-        ctx,
-        &mut glass,
-        "stair_bar",
-        pos2(viewport.center().x, viewport.bottom()),
-        egui::Align2::CENTER_BOTTOM,
-        egui::Margin::symmetric(10, 6),
-        GlassKind::Capsule,
-        |ui| {
-            ui.set_max_width((viewport.width() - 24.0).max(220.0));
-            ui.add_enabled_ui(!busy, |ui| {
+    docks::bar(ctx, &mut glass, "stair_bar", |ui| {
+        ui.add_enabled_ui(!busy, |ui| {
                 ui.horizontal_wrapped(|ui| {
                                                         ui.label(
                                 egui::RichText::new(if picked.is_some() {
@@ -173,7 +160,7 @@ pub(super) fn stair_bar(
                                 ui.label(egui::RichText::new(measure).color(MUTED));
                             }
                             ui.separator();
-                            let r = ui.checkbox(&mut s.solid, "Solid").on_hover_text(
+                            let r = crate::workspace::chrome::checkbox(ui, &mut s.solid, "Solid").on_hover_text(
                                 if s.kind == StairKind::Spiral {
                                     "Stacked stone steps; off: thin treads"
                                 } else {
@@ -196,18 +183,16 @@ pub(super) fn stair_bar(
                                 });
                             if s.rail != RailStyle::None {
                                 if s.kind == StairKind::Straight {
-                                    commit |= ui.checkbox(&mut s.left, "Left").changed();
-                                    commit |= ui.checkbox(&mut s.right, "Right").changed();
+                                    commit |= crate::workspace::chrome::checkbox(ui, &mut s.left, "Left").changed();
+                                    commit |= crate::workspace::chrome::checkbox(ui, &mut s.right, "Right").changed();
                                 } else {
-                                    commit |= ui
-                                        .checkbox(&mut s.right, "Outer")
+                                    commit |= crate::workspace::chrome::checkbox(ui, &mut s.right, "Outer")
                                         .on_hover_text("Railing on the outer edge")
                                         .changed();
                                 }
                             }
                             if s.kind == StairKind::Spiral {
-                                commit |= ui
-                                    .checkbox(&mut s.clockwise, "Clockwise")
+                                commit |= crate::workspace::chrome::checkbox(ui, &mut s.clockwise, "Clockwise")
                                     .on_hover_text("Turning clockwise going up, seen from above")
                                     .changed();
                             }
@@ -221,7 +206,7 @@ pub(super) fn stair_bar(
                                     .clicked();
                                 ui.label(
                                     egui::RichText::new(
-                                        "Face edits make it a free mass; undo restores these",
+                                        "Face edits make it a free shape; undo restores these",
                                     )
                                     .small()
                                     .color(MUTED),
@@ -232,8 +217,7 @@ pub(super) fn stair_bar(
                             }
                         });
                     });
-        },
-    );
+    });
     if let Some((entity, ..)) = picked {
         if s != before {
             stairs.requests.push(StairRequest::Set(entity, s));

@@ -159,6 +159,7 @@ fn duplicate(ctx: &mut Ctx, args: &Args) -> Result<Outcome, Error> {
         }
         copies.push(copy);
     }
+    crate::copies::rebind(&mut copies, &remap);
     let ids: Vec<u64> = copies.iter().map(|c| c.id.0).collect();
     let tops: Vec<u64> = roots.iter().map(|(r, _)| remap[r].0).collect();
     ctx.label(match copies.as_slice() {
@@ -340,7 +341,7 @@ fn transform(ctx: &mut Ctx, args: &Args) -> Result<Outcome, Error> {
         Vec2::new(q.x, q.z)
     };
 
-    ctx.label("Transform");
+    ctx.label("Position and size");
     let mut walls = WallEdit::default();
     walls.begin(super::build::walls_of(ctx.world));
     for (id, e) in &targets {

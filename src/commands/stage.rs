@@ -20,7 +20,10 @@ use crate::materials::{
     AlphaSetting, MaterialId, MaterialLibrary, MaterialSlots, PbrMaterial, SlotAssignment,
     SurfaceSlot,
 };
+use crate::ornament::joinery::{STUFF, Stuff};
+use crate::paint;
 use crate::scene::{ObjectId, ObjectIds};
+use crate::walls::fixtures::WallFixture;
 
 // -------------------------------------------------------------- levels
 
@@ -611,21 +614,42 @@ fn material_json(m: &PbrMaterial) -> Value {
     out
 }
 
-pub(super) fn slots_json(slots: &MaterialSlots) -> Value {
+pub(super) fn slots_json(slots: &MaterialSlots, wall: bool) -> Value {
+    let assigned = |a: &SlotAssignment| {
+        json!({
+            "material": a.material.0,
+            "tiling": v2(a.tiling),
+            "rotation_deg": num(a.rotation_deg),
+            "offset": v2(a.offset),
+            "real_world_scale": v2(a.real_world_scale),
+        })
+    };
     let mut out = json!({});
     for (name, slot) in SLOTS
         .iter()
         .zip([SurfaceSlot::Primary, SurfaceSlot::Secondary])
     {
         if let Some(a) = slots.get(slot) {
-            out[*name] = json!({
-                "material": a.material.0,
-                "tiling": v2(a.tiling),
-                "rotation_deg": num(a.rotation_deg),
-                "offset": v2(a.offset),
-                "real_world_scale": v2(a.real_world_scale),
-            });
+            out[*name] = assigned(a);
         }
+    }
+    if !slots.faces.of.is_empty() {
+        out["faces"] = slots
+            .faces
+            .of
+            .iter()
+            .map(|(face, a)| {
+                let mut row = assigned(a);
+                match face.checked_sub(paint::START) {
+                    Some(part) if wall && *face < paint::PANEL => {
+                        row["part"] = json!(paint::PARTS.get(part as usize));
+                    }
+                    _ if wall => row["face"] = json!(face.saturating_sub(paint::PANEL)),
+                    _ => row["face"] = json!(face),
+                }
+                row
+            })
+            .collect();
     }
     out
 }
@@ -665,22 +689,108 @@ fn slot_arg(args: &Args) -> SurfaceSlot {
     }
 }
 
+/// The single face or part of a wall the arguments name on an object, and
+/// what numbers its faces.
+fn face_arg(
+    ctx: &mut Ctx,
+    args: &Args,
+    id: ObjectId,
+    e: Entity,
+) -> Result<Option<(u32, u64)>, Error> {
+    let wall = ctx.world.get::<crate::walls::Wall>(e).copied();
+    if let Some(part) = args.text("part") {
+        let crafted = ctx
+            .world
+            .get::<WallFixture>(e)
+            .is_some_and(|f| f.design.is_some());
+        let stuff = [Stuff::Stone, Stuff::Metal, Stuff::Cloth]
+            .into_iter()
+            .find(|s| s.label().eq_ignore_ascii_case(part));
+        if let (true, Some(stuff)) = (crafted, stuff) {
+            return Ok(Some((stuff as u32, STUFF)));
+        }
+        let place = paint::PARTS.iter().position(|p| *p == part);
+        let (Some(i), true) = (place, wall.is_some()) else {
+            return Err(
+                Error::new("not_allowed", format!("Object {} has no {part}", id.0)).param("part"),
+            );
+        };
+        let base = ctx
+            .world
+            .get::<MaterialSlots>(e)
+            .map_or(0, |s| s.faces.base);
+        return Ok(Some((paint::START + i as u32, base)));
+    }
+    let Some(face) = args.int("face") else {
+        return Ok(None);
+    };
+    let bad = |text: String| Err(Error::new("not_found", text).param("face"));
+    if let Some(mass) = ctx.world.get::<crate::mass::Mass>(e) {
+        if face as usize >= mass.faces.len() {
+            return bad(format!("Object {} has no face {face}", id.0));
+        }
+        return Ok(Some((face as u32, paint::topology(&mass.faces))));
+    }
+    if let Some(wall) = wall {
+        let surfaces = super::faces::wall_surfaces(ctx, wall.level);
+        let (.., surface) = surfaces
+            .iter()
+            .find(|(w, ..)| *w == e)
+            .ok_or_else(|| Error::new("not_allowed", "That wall has no faces of its own"))?;
+        if surface.split.get(face as usize) != Some(&true) {
+            return bad(format!(
+                "Face {face} of wall {} is no panel: cut the wall into panels first, or use part or slot",
+                id.0
+            ));
+        }
+        return Ok(Some((paint::PANEL + face as u32, surface.topology)));
+    }
+    Err(Error::new(
+        "not_allowed",
+        format!("Object {} has no faces that take their own material", id.0),
+    )
+    .param("face"))
+}
+
 fn set_slots(
     ctx: &mut Ctx,
     id: ObjectId,
     e: Entity,
     slot: SurfaceSlot,
     next: Option<SlotAssignment>,
+    cover: bool,
 ) {
     let before = ctx.world.get::<MaterialSlots>(e).cloned();
     let mut after = before.clone().unwrap_or_default();
-    after.set(slot, next);
+    if cover {
+        after.cover(slot, next);
+    } else {
+        after.set(slot, next);
+    }
+    store_slots(ctx, id, before, after);
+}
+
+fn store_slots(ctx: &mut Ctx, id: ObjectId, before: Option<MaterialSlots>, after: MaterialSlots) {
     if before
         .as_ref()
         .map_or(!after.is_empty(), |slots| *slots != after)
     {
         ctx.apply(Change::Materials { id, before, after });
     }
+}
+
+fn paint_face(
+    ctx: &mut Ctx,
+    id: ObjectId,
+    e: Entity,
+    face: u32,
+    base: u64,
+    next: Option<SlotAssignment>,
+) {
+    let before = ctx.world.get::<MaterialSlots>(e).cloned();
+    let mut after = before.clone().unwrap_or_default();
+    after.paint(paint::Target::Face(face), next, base, false);
+    store_slots(ctx, id, before, after);
 }
 
 fn assign(ctx: &mut Ctx, args: &Args) -> Result<Outcome, Error> {
@@ -692,10 +802,15 @@ fn assign(ctx: &mut Ctx, args: &Args) -> Result<Outcome, Error> {
         None => None,
     };
     for (id, e) in &targets {
+        let face = face_arg(ctx, args, *id, *e)?;
         let current = ctx
             .world
             .get::<MaterialSlots>(*e)
-            .and_then(|s| s.get(slot))
+            .and_then(|s| match face {
+                Some((face, base)) if s.faces.base == base => s.faces.get(face),
+                Some(_) => None,
+                None => s.get(slot),
+            })
             .cloned();
         let mut next = match (&def, current) {
             (Some(def), Some(current)) => SlotAssignment {
@@ -716,7 +831,11 @@ fn assign(ctx: &mut Ctx, args: &Args) -> Result<Outcome, Error> {
         next.rotation_deg = args.num("rotation_deg").unwrap_or(next.rotation_deg);
         next.offset = args.pair("offset").unwrap_or(next.offset);
         next.real_world_scale = args.pair("scale").unwrap_or(next.real_world_scale);
-        set_slots(ctx, *id, *e, slot, Some(next));
+        if let Some((face, base)) = face {
+            paint_face(ctx, *id, *e, face, base, Some(next));
+        } else {
+            set_slots(ctx, *id, *e, slot, Some(next), !uv_only);
+        }
     }
     ctx.label(match &def {
         Some(def) if !uv_only => format!("Assign {}", def.name),
@@ -734,8 +853,12 @@ fn clear(ctx: &mut Ctx, args: &Args) -> Result<Outcome, Error> {
         _ => &[SurfaceSlot::Primary, SurfaceSlot::Secondary],
     };
     for (id, e) in &targets {
+        if let Some((face, base)) = face_arg(ctx, args, *id, *e)? {
+            paint_face(ctx, *id, *e, face, base, None);
+            continue;
+        }
         for slot in slots {
-            set_slots(ctx, *id, *e, *slot, None);
+            set_slots(ctx, *id, *e, *slot, None, true);
         }
     }
     ctx.label("Clear material");
@@ -775,7 +898,7 @@ fn set_material(mut m: PbrMaterial, args: &Args) -> Result<PbrMaterial, Error> {
             Some("") => *map = None,
             Some(path) => {
                 let path = PathBuf::from(path);
-                if !path.is_file() {
+                if !path.is_file() && crate::textures::find(&path).is_none() {
                     return Err(
                         Error::new("not_found", format!("No file at {}", path.display()))
                             .param(*key),
@@ -870,11 +993,9 @@ fn delete_material(ctx: &mut Ctx, args: &Args) -> Result<Outcome, Error> {
     let users: Vec<u64> = all(ctx.world)
         .into_iter()
         .filter(|(_, e)| {
-            ctx.world.get::<MaterialSlots>(*e).is_some_and(|s| {
-                [SurfaceSlot::Primary, SurfaceSlot::Secondary]
-                    .iter()
-                    .any(|slot| s.get(*slot).is_some_and(|a| a.material == id))
-            })
+            ctx.world
+                .get::<MaterialSlots>(*e)
+                .is_some_and(|s| s.all().any(|a| a.material == id))
         })
         .map(|(i, _)| i.0)
         .collect();
@@ -885,6 +1006,22 @@ fn delete_material(ctx: &mut Ctx, args: &Args) -> Result<Outcome, Error> {
     });
     Ok(json!({ "deleted": id.0, "was_assigned_to": users }).into())
 }
+
+const FACE: Param = Param::optional(
+    "face",
+    Type::Int(0, 100_000),
+    "One face of a mass, or panel of a wall, by its number in mass.faces",
+);
+/// [`paint::PARTS`] of a wall, then what a crafted window is made of besides
+/// its frame and glass.
+const PART_NAMES: &[&str] = &[
+    "start", "end", "top", "bottom", "reveals", "stone", "metal", "cloth",
+];
+const PART: Param = Param::optional(
+    "part",
+    Type::Choice(PART_NAMES),
+    "One part: start to reveals of a wall; stone, metal or cloth of a window with a design",
+);
 
 pub(super) const COMMANDS: &[Command] = &[
     Command {
@@ -1001,12 +1138,15 @@ pub(super) const COMMANDS: &[Command] = &[
         name: "material.assign",
         description: "Put a material on objects, and set its mapping. Slot primary is a wall's \
             exterior (left face), a surface's top, a window's frame or a whole object; secondary \
-            is the interior, the bottom or the glass. Without material, changes the mapping of \
+            is the interior, the bottom or the glass. With face or part, covers only that; \
+            without either, single faces painted before are covered too. Without material, changes the mapping of \
             what is there.",
         params: &[
             Param::required("ids", Type::Ids, "Objects"),
             Param::optional("material", Type::Id, "Material id from material.list"),
             Param::optional("slot", Type::Choice(SLOTS), "Default primary"),
+            FACE,
+            PART,
             Param::optional("tiling", Type::Pair(0.05, 100.0), ""),
             Param::optional("rotation_deg", Type::Num(-360.0, 360.0), ""),
             Param::optional("offset", Type::Pair(-100.0, 100.0), ""),
@@ -1020,7 +1160,9 @@ pub(super) const COMMANDS: &[Command] = &[
         description: "Remove materials from objects.",
         params: &[
             Param::required("ids", Type::Ids, "Objects"),
-            Param::optional("slot", Type::Choice(SLOTS), "Default both"),
+            Param::optional("slot", Type::Choice(SLOTS), "Default both, and all faces"),
+            FACE,
+            PART,
         ],
         access: Access::Edit,
         run: clear,

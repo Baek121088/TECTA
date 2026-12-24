@@ -1475,6 +1475,7 @@ fn clone_mesh(m: &MeshData) -> MeshData {
         positions: m.positions.clone(),
         normals: m.normals.clone(),
         uvs: m.uvs.clone(),
+        colors: m.colors.clone(),
         indices: m.indices.clone(),
     }
 }

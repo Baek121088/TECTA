@@ -7,28 +7,30 @@
 mod actions;
 mod array_bar;
 pub(crate) mod chrome;
+pub(crate) mod docks;
 mod fence_bar;
 mod floors;
 mod glyphs;
 mod icons;
 mod mass_bar;
 mod opening_bar;
-mod ornament_bar;
+pub(crate) mod ornament_bar;
+mod paint_bar;
 mod panels;
-pub(crate) use ornament_bar::lift as ornament_lift;
 pub(crate) use panels::Faces;
 mod roof_part_bar;
+mod shape_bar;
 mod stair_bar;
 
 use bevy::camera::ScalingMode;
 use bevy::prelude::*;
 use bevy::render::renderer::RenderAdapterInfo;
-use bevy_egui::egui::{self, Color32, CornerRadius, RichText, Stroke, pos2, vec2};
+use bevy_egui::egui::{self, Color32, RichText, Stroke, pos2, vec2};
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass};
 
 use crate::camera::{SafeViewport, ViewportCamera};
 use crate::gizmo::{GizmoMode, GizmoSpace};
-use crate::glass::{GlassKind, GlassSurfaces};
+use crate::glass::GlassSurfaces;
 use crate::history::{Change, History, HistoryRequest, Transaction};
 use crate::navigation::FlyCamera;
 use crate::scene::ObjectId;
@@ -41,18 +43,69 @@ use crate::walls::{
 };
 
 use self::chrome::{
-    ACCENT, ACCENT_BRIGHT, ACCENT_FILL, ACCENT_RIM, AXIS_COLORS, DOCK_PADDING, FIELD_FILL, MARGIN,
-    MUTED, ON_ACCENT, RULE, TEXT, TOOL_SIZE, pane_heading, properties, section, show_glass_area,
+    ACCENT, ACCENT_BRIGHT, ACCENT_FILL, ACCENT_RIM, AXIS_COLORS, MUTED, ON_ACCENT, pane_heading,
+    properties, section,
 };
+use self::docks::{INSET, Line};
 use self::icons::Icon;
 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct WorkspacePass;
 
-/// Bottom logical Y coordinate of the floating left tool dock, so the floor
-/// lift capsule stacks cleanly right beneath it.
-#[derive(Resource, Default, Clone, Copy)]
-pub(super) struct LeftDockAnchor(pub f32);
+/// The part of the window the docks leave free, in logical points.
+#[derive(Resource, Clone, Copy, PartialEq)]
+pub(super) struct Canvas(pub egui::Rect);
+
+impl Default for Canvas {
+    fn default() -> Self {
+        Self(egui::Rect::ZERO)
+    }
+}
+
+/// Panels that share the drawer on the left; one is open at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Drawer {
+    Levels,
+    Visibility,
+    Surfaces,
+    Assets,
+    Materials,
+    Modules,
+    Placement,
+}
+
+impl Drawer {
+    const BUILDING: [(Self, &'static str); 3] = [
+        (Self::Levels, "Levels"),
+        (Self::Visibility, "Visibility"),
+        (Self::Surfaces, "Surfaces"),
+    ];
+    const LIBRARY: [(Self, &'static str); 4] = [
+        (Self::Assets, "Assets"),
+        (Self::Materials, "Materials"),
+        (Self::Modules, "Saved groups"),
+        (Self::Placement, "Placement"),
+    ];
+
+    fn all() -> impl Iterator<Item = Self> {
+        Self::BUILDING
+            .into_iter()
+            .chain(Self::LIBRARY)
+            .map(|(drawer, _)| drawer)
+    }
+
+    fn of_building(self) -> bool {
+        Self::BUILDING.iter().any(|(drawer, _)| *drawer == self)
+    }
+
+    /// The one to show, given which panels are `open` and the one shown
+    /// `last`: a panel opened since then takes the place of the others.
+    fn pick(open: impl Fn(Self) -> bool, last: Option<Self>) -> Option<Self> {
+        Self::all()
+            .find(|&d| open(d) && Some(d) != last)
+            .or(last.filter(|&d| open(d)))
+    }
+}
 
 pub struct WorkspacePlugin;
 
@@ -68,7 +121,7 @@ impl Plugin for WorkspacePlugin {
                 )
                     .chain(),
             );
-        app.init_resource::<LeftDockAnchor>().add_systems(
+        app.init_resource::<Canvas>().add_systems(
             EguiPrimaryContextPass,
             (
                 draw_workspace,
@@ -77,6 +130,8 @@ impl Plugin for WorkspacePlugin {
                 stair_bar::stair_bar,
                 ornament_bar::ornament_bar,
                 opening_bar::opening_bar,
+                paint_bar::paint_bar,
+                shape_bar::shape_bar,
                 roof_part_bar::roof_part_bar,
                 array_bar::array_bar,
                 fence_bar::fence_bar,
@@ -93,12 +148,40 @@ impl Plugin for WorkspacePlugin {
 pub(crate) struct WorkspaceLayout {
     styled: bool,
     hide_inspector: bool,
+    /// The drawer leaves no room for it.
+    crowded: bool,
+    /// Someone asked to see it: the drawer makes room if it has to.
+    summoned: bool,
     hide_scene: bool,
     hide_details: bool,
     inspector_width: f32,
     resize_offset: Option<f32>,
     search: String,
     tab: DockTab,
+    drawer: Option<Drawer>,
+    /// The pages the Building and Library buttons open.
+    building_page: Drawer,
+    library_page: Drawer,
+}
+
+impl WorkspaceLayout {
+    pub(super) fn show_inspector(&mut self) {
+        self.hide_inspector = false;
+        self.summoned = true;
+    }
+
+    pub(super) fn toggle_inspector(&mut self) {
+        let nothing = self.hide_scene && self.hide_details;
+        if self.hide_inspector || nothing || self.crowded {
+            if nothing {
+                self.hide_scene = false;
+                self.hide_details = false;
+            }
+            self.show_inspector();
+        } else {
+            self.hide_inspector = true;
+        }
+    }
 }
 
 impl Default for WorkspaceLayout {
@@ -106,12 +189,17 @@ impl Default for WorkspaceLayout {
         Self {
             styled: false,
             hide_inspector: false,
+            crowded: false,
+            summoned: false,
             hide_scene: false,
             hide_details: false,
-            inspector_width: 326.0,
+            inspector_width: docks::INSPECTOR,
             resize_offset: None,
             search: String::new(),
             tab: DockTab::Details,
+            drawer: None,
+            building_page: Drawer::Levels,
+            library_page: Drawer::Assets,
         }
     }
 }
@@ -124,6 +212,77 @@ enum DockTab {
     Look,
     Output,
 }
+
+/// The tools of the dock, in groups: pick, build, repeat and finish.
+const TOOLS: [&[(EditorTool, Icon, &str, &str)]; 3] = [
+    &[
+        (
+            EditorTool::Select,
+            Icon::Select,
+            "Select",
+            "Select objects (Q)",
+        ),
+        (
+            EditorTool::Shape,
+            Icon::Vertices,
+            "Points",
+            "Edit shape: move the points, edges and faces of a shape; walls and roofs through an editable copy (D)",
+        ),
+        (EditorTool::Edge, Icon::Edge, "Edge", "Edge: edit edges (B)"),
+    ],
+    &[
+        (
+            EditorTool::Wall,
+            Icon::Wall,
+            "Wall",
+            "Wall: draw straight or curved walls (L)",
+        ),
+        (
+            EditorTool::Opening,
+            Icon::Opening,
+            "Opening",
+            "Opening: windows, doors, niches and oculi in walls (O)",
+        ),
+        (
+            EditorTool::Roof,
+            Icon::Roof,
+            "Roof",
+            "Roof: click a building to put a roof on it, or drag one (G)",
+        ),
+        (
+            EditorTool::RoofPart,
+            Icon::Dormer,
+            "Roof part",
+            "Roof part: dormers, cross gables, chimneys and skylights on roofs (U)",
+        ),
+        (
+            EditorTool::Mass,
+            Icon::Mass,
+            "Block",
+            "Block: draw blocks; push, pull, frame and narrow their faces (M)",
+        ),
+        (
+            EditorTool::Fence,
+            Icon::Fence,
+            "Fence",
+            "Fence & railing path: click or drag points with snapping (P)",
+        ),
+    ],
+    &[
+        (
+            EditorTool::Array,
+            Icon::Array,
+            "Repeat",
+            "Repeat: copy the selection in a line, a ring or along a wall (T)",
+        ),
+        (
+            EditorTool::Paint,
+            Icon::Material,
+            "Paint",
+            "Paint: put materials on faces, one by one or all that belong together (C)",
+        ),
+    ],
+];
 
 /// Scene object transforms for the Details panel. Walls are edited through
 /// their parameters instead.
@@ -141,6 +300,15 @@ type SceneWall<'a> = (
     &'a Wall,
     Option<&'a Selected>,
     Option<&'a WallEdgeLines>,
+);
+
+/// What tells the Outliner the floor an object belongs to.
+type Place<'a> = (
+    Option<&'a Wall>,
+    Option<&'a crate::surfaces::Surface>,
+    Option<&'a crate::mass::Mass>,
+    Option<&'a crate::walls::fixtures::WallFixture>,
+    Option<&'a crate::paths::FencePath>,
 );
 
 /// Scene objects as the hierarchy panel shows them.
@@ -161,7 +329,7 @@ fn draw_workspace(
     (
         mut safe_viewport,
         mut glass,
-        mut left_anchor,
+        mut canvas,
         window,
         mut events,
         mut pointer,
@@ -172,7 +340,7 @@ fn draw_workspace(
     ): (
         ResMut<SafeViewport>,
         ResMut<GlassSurfaces>,
-        ResMut<LeftDockAnchor>,
+        ResMut<Canvas>,
         Single<(Entity, &Window), With<bevy::window::PrimaryWindow>>,
         MessageReader<bevy::window::WindowEvent>,
         Local<Option<Vec2>>,
@@ -185,7 +353,7 @@ fn draw_workspace(
     camera: Single<(&FlyCamera, &Projection), With<ViewportCamera>>,
     view: Res<State<ViewMode>>,
     mut view_requests: MessageWriter<ViewRequest>,
-    objects: Query<HierarchyItem>,
+    (objects, places): (Query<HierarchyItem>, Query<Place>),
     mut select_requests: MessageWriter<SelectRequest>,
     mut scene: Query<SceneTransform, SceneTransformFilter>,
     mut gizmo_mode: ResMut<GizmoMode>,
@@ -198,7 +366,7 @@ fn draw_workspace(
         (mut layout, mut actions),
         marquee,
         mut desk,
-        mass_edit,
+        (mass_edit, shape_edit, brush),
         mass_defaults,
         masses,
         mut surface_panel,
@@ -207,13 +375,17 @@ fn draw_workspace(
         levels,
         mut building,
         mut library,
-        mut display,
+        (mut display, mut grid),
     ): (
         Local<Option<OpenEdit>>,
         (ResMut<WorkspaceLayout>, ResMut<actions::Actions>),
         Res<crate::selection::Marquee>,
         ResMut<crate::mass::design::Desk>,
-        Res<crate::mass::MassEdit>,
+        (
+            Res<crate::mass::MassEdit>,
+            Res<crate::shape::ShapeEdit>,
+            Res<crate::paint::Brush>,
+        ),
         Res<crate::mass::MassDefaults>,
         Query<(&crate::mass::Mass, &GlobalTransform)>,
         ResMut<crate::surfaces::SurfacePanel>,
@@ -222,7 +394,10 @@ fn draw_workspace(
         Res<crate::levels::Levels>,
         ResMut<crate::building::Building>,
         ResMut<crate::library::Library>,
-        ResMut<crate::rendering::DisplaySettings>,
+        (
+            ResMut<crate::rendering::DisplaySettings>,
+            ResMut<crate::grid::GridView>,
+        ),
     ),
     (
         mut tool,
@@ -285,8 +460,6 @@ fn draw_workspace(
     }
 
     let window_width = screen.width();
-    let window_height = screen.height();
-    let top_y = 12.0;
 
     // -----------------------------------------------------------------------
     // Background viewport overlays (selection marquee & cinematic frame guides)
@@ -307,17 +480,18 @@ fn draw_workspace(
             crate::cameras::guides::compute_guides(screen, cam.frame_aspect_ratio(), cam.guides);
         crate::cameras::guides::paint_composition_guides(&bg_painter, &geom, false);
     } else {
-        if look.enabled && view == ViewMode::Perspective {
+        let shown = look.shown(Some(&display));
+        if shown && view == ViewMode::Perspective {
             panels::paint_guides(&bg_painter, screen, &look);
         }
         let extra = crate::cameras::CompositionGuides {
-            rule_of_thirds: !look.enabled && look.thirds,
+            rule_of_thirds: !shown && look.thirds,
             golden_ratio: cameras.editor_guides.golden_ratio,
             center: cameras.editor_guides.center,
             safe_areas: cameras.editor_guides.safe_areas,
         };
         if extra.any() && view == ViewMode::Perspective {
-            let ratio = look.enabled.then(|| look.aspect.ratio()).flatten();
+            let ratio = shown.then(|| look.aspect.ratio()).flatten();
             let geom = crate::cameras::guides::compute_guides(screen, ratio, extra);
             crate::cameras::guides::paint_composition_guides(&bg_painter, &geom, false);
         }
@@ -334,9 +508,25 @@ fn draw_workspace(
             pos2(pip_rect.left() + 8.0, pip_rect.top() + 6.0),
             egui::Align2::LEFT_TOP,
             format!("{title} · {:.0} mm", cam.focal_length_mm),
-            egui::FontId::proportional(11.0),
+            egui::FontId::proportional(12.5),
             Color32::WHITE,
         );
+        // Pointing at the inset must not reach what lies behind it. A window
+        // in front of it keeps the pointer.
+        let inset = egui::LayerId::new(egui::Order::Middle, egui::Id::new("camera_inset"));
+        if let Some(at) = ctx.pointer_latest_pos()
+            && pip_rect.contains(at)
+            && ctx
+                .layer_id_at(at)
+                .is_none_or(|l| l == inset || l.order == egui::Order::Background)
+        {
+            egui::Area::new(inset.id)
+                .order(inset.order)
+                .fixed_pos(pip_rect.min)
+                .show(&ctx, |ui| {
+                    ui.allocate_exact_size(pip_rect.size(), egui::Sense::click_and_drag());
+                });
+        }
     }
     let gesture = if *tool == EditorTool::Edge {
         &edge_tool.marquee
@@ -358,609 +548,520 @@ fn draw_workspace(
     }
 
     // -----------------------------------------------------------------------
-    // Top Floating Row (3 balanced spatial islands)
+    // Header
     // -----------------------------------------------------------------------
-    let ultrawide = window_width >= 1800.0;
-    let wide = window_width >= 1460.0;
+    let is_open = |drawer| match drawer {
+        Drawer::Levels => level_panel.open,
+        Drawer::Visibility => building.open,
+        Drawer::Surfaces => surface_panel.open,
+        Drawer::Assets => library.open,
+        Drawer::Materials => material_lib.open,
+        Drawer::Modules => modules_lib.open,
+        Drawer::Placement => placement.open,
+    };
+    let were_open: Vec<(Drawer, bool)> = Drawer::all().map(|d| (d, is_open(d))).collect();
+    let mut drawer = Drawer::pick(is_open, layout.drawer);
+
     let medium = window_width >= 1120.0;
-
-    // 1. Top-Left Capsule: Brand, Project Drawers & Undo/Redo
-    let (top_left_rect, _) = show_glass_area(
-        ctx,
-        &mut glass,
-        "header_left",
-        pos2(MARGIN, top_y),
-        egui::Align2::LEFT_TOP,
-        egui::Margin::symmetric(10, 6),
-        GlassKind::Capsule,
-        |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.0;
-                ui.add_space(4.0);
-                chrome::brand(ui, |ui| {
-                    project.menu(ui);
-                    if ui.button("Python script…").clicked() {
-                        scripts.open = true;
-                    }
-                })
-                .on_hover_text(format!(
-                    "TECTA {} · Project menu",
-                    env!("CARGO_PKG_VERSION")
-                ));
-                ui.add_space(4.0);
-                chrome::divider(ui);
-
-                if medium {
-                    if chrome::icon_button_clipped(
-                        ui,
-                        Icon::Levels,
-                        &levels.current().name,
-                        level_panel.open,
-                        if wide { 118.0 } else { 90.0 },
-                    )
-                    .on_hover_text("Building levels (Ctrl+L)")
-                    .clicked()
-                    {
-                        level_panel.open = !level_panel.open;
-                    }
-                    if chrome::icon_button(
-                        ui,
-                        Icon::Building,
-                        ultrawide.then_some("Building"),
-                        building.open,
-                    )
-                    .on_hover_text("Building visibility filters (Ctrl+Shift+B)")
-                    .clicked()
-                    {
-                        building.open = !building.open;
-                    }
-                    if chrome::icon_button(
-                        ui,
-                        Icon::Surface,
-                        ultrawide.then_some("Surfaces"),
-                        surface_panel.open,
-                    )
-                    .on_hover_text("Floors, ceilings and roofs (Ctrl+F)")
-                    .clicked()
-                    {
-                        surface_panel.open = !surface_panel.open;
-                        if surface_panel.open {
-                            layout.hide_inspector = false;
-                        }
-                        if *tool == EditorTool::Roof {
-                            *tool = EditorTool::Select;
-                        }
-                    }
-                    if chrome::icon_button(
-                        ui,
-                        Icon::Assets,
-                        ultrawide.then_some("Assets"),
-                        library.open,
-                    )
-                    .on_hover_text("Asset library (Ctrl+Space)")
-                    .clicked()
-                    {
-                        library.open = !library.open;
-                    }
-                    if chrome::icon_button(
-                        ui,
-                        Icon::Material,
-                        ultrawide.then_some("Materials"),
-                        material_lib.open,
-                    )
-                    .on_hover_text("PBR material library (Ctrl+M)")
-                    .clicked()
-                    {
-                        material_lib.open = !material_lib.open;
-                    }
-                    if chrome::icon_button(
-                        ui,
-                        Icon::Focus,
-                        ultrawide.then_some("Place"),
-                        placement.open,
-                    )
-                    .on_hover_text("Interior placement modes, offsets & grouping (Ctrl+Shift+P)")
-                    .clicked()
-                    {
-                        placement.open = !placement.open;
-                    }
-                    if chrome::icon_button(
-                        ui,
-                        Icon::Shuffle,
-                        ultrawide.then_some("Modules"),
-                        modules_lib.open,
-                    )
-                    .on_hover_text("Smart arrays, mirrors & reusable modules (Ctrl+Shift+M)")
-                    .clicked()
-                    {
-                        modules_lib.open = !modules_lib.open;
-                    }
-                } else {
-                    chrome::icon_menu(ui, Some(Icon::Levels), "Project", 0.0, |ui| {
-                        ui.toggle_value(&mut level_panel.open, "Levels");
-                        ui.toggle_value(&mut building.open, "Building");
-                        if ui
-                            .toggle_value(&mut surface_panel.open, "Surfaces")
-                            .clicked()
-                            && surface_panel.open
-                        {
-                            layout.hide_inspector = false;
-                        }
-                        ui.toggle_value(&mut library.open, "Assets");
-                        ui.toggle_value(&mut material_lib.open, "Materials");
-                        ui.toggle_value(&mut placement.open, "Placement");
-                        ui.toggle_value(&mut modules_lib.open, "Modules");
-                    });
+    let header = docks::arrange(screen, None, false).header;
+    docks::sheet(ctx, &mut glass, "header", header, Line::Bottom, |ui| {
+        let inside = header.shrink2(vec2(10.0, 0.0));
+        let left = docks::group(ui, "left", inside, 0.0, |ui| {
+            chrome::brand(ui, |ui| {
+                project.menu(ui);
+                if ui.button("Python script…").clicked() {
+                    scripts.open = true;
                 }
-
-                chrome::divider(ui);
-                for (label, icon, action, shortcut, request) in [
-                    (
-                        "Undo",
-                        Icon::Undo,
-                        history.undo_label(),
-                        "Ctrl+Z",
-                        HistoryRequest::Undo,
-                    ),
-                    (
-                        "Redo",
-                        Icon::Redo,
-                        history.redo_label(),
-                        "Ctrl+Y",
-                        HistoryRequest::Redo,
-                    ),
-                ] {
-                    let hint = action.map_or_else(
-                        || format!("{label} ({shortcut})"),
-                        |action| format!("{label} {action} ({shortcut})"),
-                    );
-                    if ui
-                        .add_enabled_ui(action.is_some(), |ui| {
-                            chrome::icon_button(ui, icon, None, false)
-                        })
-                        .inner
-                        .on_hover_text(&hint)
-                        .on_disabled_hover_text(hint)
-                        .clicked()
-                    {
-                        history_requests.write(request);
-                    }
-                }
-            });
-        },
-    );
-
-    // 2. Top-Center Capsule: Viewpoint, Shading, Cinematic Look & Capture
-    // Centred, but pushed right when the left capsule would reach under it
-    // (its width is last frame's).
-    let center_width = ctx
-        .memory(|m| m.area_rect(egui::Id::new("header_center")))
-        .map_or(0.0, |r| r.width());
-    let center_x = (window_width * 0.5).max(top_left_rect.right() + MARGIN + center_width * 0.5);
-    let (top_center_rect, _) = show_glass_area(
-        ctx,
-        &mut glass,
-        "header_center",
-        pos2(center_x, top_y),
-        egui::Align2::CENTER_TOP,
-        egui::Margin::symmetric(10, 6),
-        GlassKind::Capsule,
-        |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.0;
-                chrome::icon_menu(ui, Some(Icon::View), view.label(), 116.0, |ui| {
-                    for mode in ViewMode::ALL {
-                        ui.horizontal(|ui| {
-                            if ui.selectable_label(mode == view, mode.label()).clicked() {
-                                view_requests.write(ViewRequest(mode));
-                                ui.close();
-                            }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.label(
-                                        RichText::new(mode.shortcut()).monospace().color(MUTED),
-                                    );
-                                },
-                            );
-                        });
-                    }
-                })
-                .on_hover_text("Camera projection");
-
-                let mut cam_list: Vec<(ObjectId, String)> = cameras
-                    .cameras
-                    .iter()
-                    .map(|(_, id, name, _, _)| {
-                        let label =
-                            name.map_or_else(|| format!("Camera {}", id.0), |n| n.to_string());
-                        (*id, label)
-                    })
-                    .collect();
-                cam_list.sort_by_key(|(id, _)| *id);
-                if !cam_list.is_empty() || cameras.preview.active.is_some() {
-                    chrome::divider(ui);
-                    crate::cameras::ui::top_bar_switcher(
-                        ui,
-                        &mut cameras.preview,
-                        &mut cameras.switch_requests,
-                        &cam_list,
-                    );
-                }
-
-                chrome::divider(ui);
-                let mut next = *display;
-                if wide {
-                    chrome::shading(ui, &mut next);
-                } else {
-                    chrome::icon_menu(ui, None, "Display", 0.0, |ui| {
-                        ui.vertical(|ui| chrome::shading(ui, &mut next));
-                    });
-                }
-                display.set_if_neq(next);
-
-                chrome::divider(ui);
-                let cinematic = look.enabled;
-                if chrome::icon_button(ui, Icon::Film, wide.then_some("Cinematic"), cinematic)
-                    .on_hover_text(if view == ViewMode::Perspective {
-                        "Cinematic look: physical sky, sun, exposure and lens (Look tab)"
-                    } else {
-                        "Cinematic look (Perspective view only)"
-                    })
+            })
+            .on_hover_text(format!(
+                "TECTA {} · Project menu",
+                env!("CARGO_PKG_VERSION")
+            ));
+            chrome::divider(ui);
+            for (name, icon, hint, building_side) in [
+                (
+                    "Building",
+                    Icon::Building,
+                    "Levels (Ctrl+L), visibility (Ctrl+Shift+B), floors, ceilings and roofs (Ctrl+F)",
+                    true,
+                ),
+                (
+                    "Library",
+                    Icon::Assets,
+                    "Assets (Ctrl+Space), materials (Ctrl+M), saved groups (Ctrl+Shift+M), placement (Ctrl+Shift+P)",
+                    false,
+                ),
+            ] {
+                let on = drawer.is_some_and(|d| d.of_building() == building_side);
+                if chrome::icon_button(ui, icon, Some(name), on)
+                    .on_hover_text(hint)
                     .clicked()
                 {
-                    look.enabled = !cinematic;
-                    if look.enabled {
-                        layout.tab = DockTab::Look;
-                        layout.hide_inspector = false;
+                    let page = if building_side {
+                        layout.building_page
+                    } else {
+                        layout.library_page
+                    };
+                    drawer = (!on).then_some(page);
+                }
+            }
+            chrome::divider(ui);
+            for (label, icon, action, shortcut, request) in [
+                (
+                    "Undo",
+                    Icon::Undo,
+                    history.undo_label(),
+                    "Ctrl+Z",
+                    HistoryRequest::Undo,
+                ),
+                (
+                    "Redo",
+                    Icon::Redo,
+                    history.redo_label(),
+                    "Ctrl+Y",
+                    HistoryRequest::Redo,
+                ),
+            ] {
+                let hint = action.map_or_else(
+                    || format!("{label} ({shortcut})"),
+                    |action| format!("{label} {action} ({shortcut})"),
+                );
+                if ui
+                    .add_enabled_ui(action.is_some(), |ui| {
+                        chrome::icon_button(ui, icon, None, false)
+                    })
+                    .inner
+                    .on_hover_text(&hint)
+                    .on_disabled_hover_text(hint)
+                    .clicked()
+                {
+                    history_requests.write(request);
+                }
+            }
+        });
+
+        // Words beside the icons while they fit.
+        let names = cameras
+            .cameras
+            .iter()
+            .map(|(_, _, name, _, _)| name.map_or(9, |n| n.len()))
+            .max()
+            .map_or(0.0, |n| 70.0 + 8.0 * n as f32);
+        let roomy = window_width >= 1440.0 + names;
+        let right = docks::group(ui, "right", inside, 1.0, |ui| {
+            if medium {
+                let modes = GizmoMode::ALL.map(|mode| {
+                    let hint = format!("{} ({})", mode.label(), mode.shortcut());
+                    (mode, hint)
+                });
+                let options: Vec<_> = modes
+                    .iter()
+                    .map(|(mode, hint)| {
+                        (
+                            *mode,
+                            Some(Icon::of_gizmo(*mode)),
+                            mode.label(),
+                            hint.as_str(),
+                        )
+                    })
+                    .collect();
+                let current = (*tool == EditorTool::Select).then_some(*gizmo_mode);
+                if let Some(mode) = chrome::segments(ui, current, &options) {
+                    *tool = EditorTool::Select;
+                    *gizmo_mode = mode;
+                }
+                chrome::divider(ui);
+                let local = *gizmo_mode == GizmoMode::Scale;
+                let space = if local {
+                    GizmoSpace::Local
+                } else {
+                    *gizmo_space
+                };
+                let space_icon = match space {
+                    GizmoSpace::World => Icon::World,
+                    GizmoSpace::Local => Icon::Local,
+                };
+                if ui
+                    .add_enabled_ui(!local, |ui| {
+                        chrome::icon_button(ui, space_icon, roomy.then_some(space.label()), false)
+                    })
+                    .inner
+                    .on_hover_text("Directions: the world's or the object's own (X)")
+                    .on_disabled_hover_text("Size always follows the object's own directions")
+                    .clicked()
+                {
+                    *gizmo_space = match space {
+                        GizmoSpace::World => GizmoSpace::Local,
+                        GizmoSpace::Local => GizmoSpace::World,
+                    };
+                }
+                let snap_label = snapping
+                    .translate_step()
+                    .map_or_else(|| "Snap".to_owned(), |step| format!("{step} m"));
+                chrome::icon_menu(ui, Some(Icon::Snap), &snap_label, 84.0, |ui| {
+                    snap_controls(ui, &mut snapping);
+                })
+                .on_hover_text("Grid & surface snapping");
+            } else {
+                chrome::icon_menu(ui, Some(Icon::Move), "Position and size", 0.0, |ui| {
+                    transform_controls(ui, &mut gizmo_mode, &mut gizmo_space, *tool);
+                    ui.separator();
+                    snap_controls(ui, &mut snapping);
+                });
+            }
+
+            chrome::divider(ui);
+            if chrome::icon_button(ui, Icon::Help, None, actions.help)
+                .on_hover_text("Everything TECTA can do, with its keys (F1)")
+                .clicked()
+            {
+                actions.request(actions::Action::Help);
+            }
+            let inspector_shown = !layout.hide_inspector
+                && (!layout.hide_scene || !layout.hide_details)
+                && !layout.crowded;
+            let toggle = chrome::icon_button(ui, Icon::Panels, None, inspector_shown)
+                .on_hover_text("Inspector (F4). Right-click: choose its parts");
+            if toggle.clicked() {
+                layout.toggle_inspector();
+            }
+            toggle.context_menu(|ui| {
+                let mut show_scene = !layout.hide_scene;
+                let mut show_details = !layout.hide_details;
+                let mut changed = chrome::checkbox(ui, &mut show_scene, "Object list").changed();
+                changed |= chrome::checkbox(ui, &mut show_details, "Details").changed();
+                if changed {
+                    layout.hide_scene = !show_scene;
+                    layout.hide_details = !show_details;
+                    layout.hide_inspector = !show_scene && !show_details;
+                }
+            });
+        });
+
+        // In the middle of the window, or of what the others leave.
+        let free = egui::Rect::from_x_y_ranges(
+            (left.right() + 12.0)..=(right.left() - 12.0).max(left.right() + 12.0),
+            header.y_range(),
+        );
+        let reach = (header.center().x - free.left()).min(free.right() - header.center().x);
+        let wanted = ui
+            .data(|data| data.get_temp::<f32>(egui::Id::new("header centre width")))
+            .unwrap_or(0.0);
+        let place = if wanted * 0.5 <= reach {
+            egui::Rect::from_center_size(header.center(), vec2(2.0 * reach, header.height()))
+        } else {
+            free
+        };
+        let middle = docks::group(ui, "centre", place, 0.5, |ui| {
+            chrome::icon_menu(ui, Some(Icon::View), view.label(), 116.0, |ui| {
+                for mode in ViewMode::ALL {
+                    ui.horizontal(|ui| {
+                        if ui.selectable_label(mode == view, mode.label()).clicked() {
+                            view_requests.write(ViewRequest(mode));
+                            ui.close();
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(mode.shortcut()).monospace().color(MUTED));
+                        });
+                    });
+                }
+            })
+            .on_hover_text("Camera projection");
+
+            let mut cam_list: Vec<(ObjectId, String)> = cameras
+                .cameras
+                .iter()
+                .map(|(_, id, name, _, _)| {
+                    let label = name.map_or_else(|| format!("Camera {}", id.0), |n| n.to_string());
+                    (*id, label)
+                })
+                .collect();
+            cam_list.sort_by_key(|(id, _)| *id);
+            if !cam_list.is_empty() || cameras.preview.active.is_some() {
+                chrome::divider(ui);
+                crate::cameras::ui::top_bar_switcher(
+                    ui,
+                    &mut cameras.preview,
+                    &mut cameras.switch_requests,
+                    &cam_list,
+                );
+            }
+
+            chrome::divider(ui);
+            let mut next = *display;
+            let mut lines = *grid;
+            if roomy {
+                chrome::shading(ui, &mut next, &mut lines);
+            } else {
+                chrome::icon_menu(ui, None, "Display", 0.0, |ui| {
+                    ui.vertical(|ui| chrome::shading(ui, &mut next, &mut lines));
+                });
+            }
+            display.set_if_neq(next);
+            grid.set_if_neq(lines);
+
+            chrome::divider(ui);
+            let cinematic = look.shown(Some(&display));
+            if chrome::icon_button(ui, Icon::Film, roomy.then_some("Cinematic"), cinematic)
+                .on_hover_text(if view == ViewMode::Perspective {
+                    "Cinematic look: real sky, sun, exposure and lens (Look tab)"
+                } else {
+                    "Cinematic look (3D view only)"
+                })
+                .clicked()
+            {
+                let mut next = *display;
+                look.show(!cinematic, &mut next);
+                display.set_if_neq(next);
+                if look.enabled {
+                    layout.tab = DockTab::Look;
+                    layout.hide_inspector = false;
+                }
+            }
+            if ui
+                .add_enabled_ui(!capture.hiding(), |ui| {
+                    chrome::icon_button(ui, Icon::Camera, None, false)
+                })
+                .inner
+                .on_hover_text("Save a clean picture of the view to captures/ (F9)")
+                .clicked()
+            {
+                capture.requested = true;
+            }
+        });
+        ui.data_mut(|data| {
+            data.insert_temp(egui::Id::new("header centre width"), middle.width());
+        });
+    });
+
+    // -----------------------------------------------------------------------
+    // The drawer, the inspector and the tools share the rest of the window
+    // -----------------------------------------------------------------------
+    if drawer == Some(Drawer::Surfaces) && layout.drawer != drawer && *tool == EditorTool::Roof {
+        *tool = EditorTool::Select;
+    }
+    let show_inspector = !layout.hide_inspector && (!layout.hide_scene || !layout.hide_details);
+    let max_inspector_w = (window_width * 0.38).clamp(300.0, 480.0);
+    layout.inspector_width = layout.inspector_width.clamp(300.0, max_inspector_w);
+    let wanted = show_inspector.then_some(layout.inspector_width);
+    let mut dock = docks::arrange(screen, wanted, drawer.is_some());
+    if layout.summoned {
+        layout.summoned = false;
+        if show_inspector && dock.inspector.is_none() {
+            drawer = None;
+            dock = docks::arrange(screen, wanted, false);
+        }
+    }
+    let crowded = show_inspector && dock.inspector.is_none();
+    if layout.crowded != crowded {
+        layout.crowded = crowded;
+    }
+    canvas.set_if_neq(Canvas(dock.canvas));
+
+    surface_panel.dock = None;
+    let mut lent = None;
+    if let (Some(rect), Some(open)) = (dock.drawer, drawer) {
+        docks::sheet(ctx, &mut glass, docks::DRAWER_ID, rect, Line::Right, |ui| {
+            let (title, pages): (_, &[_]) = if open.of_building() {
+                ("Building", &Drawer::BUILDING)
+            } else {
+                ("Library", &Drawer::LIBRARY)
+            };
+            let head = rect.with_max_y(rect.top() + 48.0);
+            let mut top =
+                ui.new_child(egui::UiBuilder::new().max_rect(head.shrink2(vec2(14.0, 7.0))));
+            pane_heading(&mut top, title, |ui| {
+                if chrome::icon_button(ui, Icon::Close, None, false)
+                    .on_hover_text("Close")
+                    .clicked()
+                {
+                    drawer = None;
+                }
+            });
+            let tabs = egui::Rect::from_min_size(head.left_bottom(), vec2(rect.width(), 41.0));
+            if let Some(page) = chrome::tab_strip(ui, tabs, Some(open), pages) {
+                drawer = Some(page);
+            }
+            ui.painter()
+                .hline(rect.x_range(), tabs.bottom() + 0.5, (1.0, chrome::RULE));
+            lent = Some(egui::Rect::from_min_max(
+                tabs.left_bottom() + vec2(14.0, 12.0),
+                rect.max - vec2(10.0, 8.0),
+            ));
+        });
+        // A page picked just now takes over in the next frame.
+        lent = lent.filter(|_| drawer == Some(open));
+        if open == Drawer::Surfaces {
+            surface_panel.dock = lent;
+        }
+    }
+    docks::lend_drawer(ctx, lent);
+    for (page, was_open) in were_open {
+        let open = drawer == Some(page);
+        if open == was_open {
+            continue;
+        }
+        *match page {
+            Drawer::Levels => &mut level_panel.open,
+            Drawer::Visibility => &mut building.open,
+            Drawer::Surfaces => &mut surface_panel.open,
+            Drawer::Assets => &mut library.open,
+            Drawer::Materials => &mut material_lib.open,
+            Drawer::Modules => &mut modules_lib.open,
+            Drawer::Placement => &mut placement.open,
+        } = open;
+    }
+    if layout.drawer != drawer {
+        layout.drawer = drawer;
+        match drawer {
+            Some(page) if page.of_building() => layout.building_page = page,
+            Some(page) => layout.library_page = page,
+            None => {}
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Tools
+    // -----------------------------------------------------------------------
+    docks::sheet(ctx, &mut glass, "tool_dock", dock.tools, Line::Top, |ui| {
+        const DIVIDER: f32 = 21.0;
+        let count: usize = TOOLS.iter().map(|group| group.len()).sum();
+        let room = dock.tools.width() - 16.0 - DIVIDER * (TOOLS.len() - 1) as f32;
+        let width = (room / count as f32 - 2.0).clamp(30.0, 74.0).floor();
+        let named = width >= 62.0;
+        docks::group(ui, "tools", dock.tools.shrink2(vec2(8.0, 0.0)), 0.5, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for (i, group) in TOOLS.iter().enumerate() {
+                if i > 0 {
+                    let (r, _) =
+                        ui.allocate_exact_size(vec2(DIVIDER - 2.0, 44.0), egui::Sense::hover());
+                    ui.painter()
+                        .vline(r.center().x, r.y_range(), (1.0, chrome::RULE));
+                }
+                for &(mode, icon, name, hint) in *group {
+                    let size = vec2(width, 66.0);
+                    if chrome::tool_button(ui, size, icon, name, named, *tool == mode)
+                        .on_hover_text(hint)
+                        .clicked()
+                    {
+                        *tool = mode;
+                        if mode == EditorTool::Roof {
+                            layout.tab = DockTab::Details;
+                            layout.show_inspector();
+                        }
                         surface_panel.open = false;
                     }
                 }
-                if ui
-                    .add_enabled_ui(!capture.hiding(), |ui| {
-                        chrome::icon_button(ui, Icon::Camera, None, false)
-                    })
-                    .inner
-                    .on_hover_text("Capture clean viewport PNG to captures/ (F9)")
-                    .clicked()
-                {
-                    capture.requested = true;
-                }
-            });
-        },
-    );
-
-    // 3. Top-Right Capsule: Transform Gizmo, Space, Snapping & Inspector Toggle
-    let (top_right_rect, _) = show_glass_area(
-        ctx,
-        &mut glass,
-        "header_right",
-        pos2(window_width - MARGIN, top_y),
-        egui::Align2::RIGHT_TOP,
-        egui::Margin::symmetric(10, 6),
-        GlassKind::Capsule,
-        |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.0;
-                if medium {
-                    for mode in GizmoMode::ALL {
-                        if chrome::icon_button(
-                            ui,
-                            Icon::of_gizmo(mode),
-                            None,
-                            *tool == EditorTool::Select && *gizmo_mode == mode,
-                        )
-                        .on_hover_text(format!("{} ({})", mode.label(), mode.shortcut()))
-                        .clicked()
-                        {
-                            *tool = EditorTool::Select;
-                            *gizmo_mode = mode;
-                            surface_panel.open = false;
-                        }
-                    }
-                    chrome::divider(ui);
-                    let local = *gizmo_mode == GizmoMode::Scale;
-                    let space = if local {
-                        GizmoSpace::Local
-                    } else {
-                        *gizmo_space
-                    };
-                    let space_icon = match space {
-                        GizmoSpace::World => Icon::World,
-                        GizmoSpace::Local => Icon::Local,
-                    };
-                    if ui
-                        .add_enabled_ui(!local, |ui| {
-                            chrome::icon_button(
-                                ui,
-                                space_icon,
-                                wide.then_some(space.label()),
-                                false,
-                            )
-                        })
-                        .inner
-                        .on_hover_text("Transform coordinate space (X)")
-                        .on_disabled_hover_text("Scale always uses local axes")
-                        .clicked()
-                    {
-                        *gizmo_space = match space {
-                            GizmoSpace::World => GizmoSpace::Local,
-                            GizmoSpace::Local => GizmoSpace::World,
-                        };
-                    }
-                    let snap_label = snapping
-                        .translate_step()
-                        .map_or_else(|| "Snap".to_owned(), |step| format!("{step} m"));
-                    chrome::icon_menu(ui, Some(Icon::Snap), &snap_label, 84.0, |ui| {
-                        snap_controls(ui, &mut snapping);
-                    })
-                    .on_hover_text("Grid & surface snapping");
-                } else {
-                    chrome::icon_menu(ui, Some(Icon::Move), "Transform", 0.0, |ui| {
-                        transform_controls(ui, &mut gizmo_mode, &mut gizmo_space, *tool);
-                        ui.separator();
-                        snap_controls(ui, &mut snapping);
-                    });
-                }
-
-                chrome::divider(ui);
-                if chrome::icon_button(ui, Icon::Help, None, actions.help)
-                    .on_hover_text("Everything TECTA can do, with its keys (F1)")
-                    .clicked()
-                {
-                    actions.request(actions::Action::Help);
-                }
-                let inspector_shown = !layout.hide_inspector
-                    && (!layout.hide_scene || !layout.hide_details || surface_panel.open);
-                if chrome::icon_button(ui, Icon::Panels, None, inspector_shown)
-                    .on_hover_text("Toggle Inspector sheet (F4)")
-                    .clicked()
-                {
-                    layout.hide_inspector = !layout.hide_inspector;
-                    if !layout.hide_inspector && layout.hide_scene && layout.hide_details {
-                        layout.hide_scene = false;
-                        layout.hide_details = false;
-                    }
-                }
-                chrome::icon_menu(ui, None, "", 24.0, |ui| {
-                    let mut show_scene = !layout.hide_scene;
-                    let mut show_details = !layout.hide_details;
-                    ui.checkbox(&mut show_scene, "Outliner");
-                    ui.checkbox(&mut show_details, "Details");
-                    ui.checkbox(&mut surface_panel.open, "Surfaces");
-                    layout.hide_scene = !show_scene;
-                    layout.hide_details = !show_details;
-                    if show_scene || show_details || surface_panel.open {
-                        layout.hide_inspector = false;
-                    }
-                })
-                .on_hover_text("Configure visible inspector sections");
-            });
-        },
-    );
-
-    let top_bar_bottom = top_left_rect
-        .bottom()
-        .max(top_center_rect.bottom())
-        .max(top_right_rect.bottom());
-    let dock_top = top_bar_bottom + 12.0;
+            }
+        });
+    });
 
     // -----------------------------------------------------------------------
-    // Left Floating Tool Dock
-    // -----------------------------------------------------------------------
-    let (tool_dock_rect, _) =
-        show_glass_area(
-            ctx,
-            &mut glass,
-            "tool_dock",
-            pos2(MARGIN, dock_top),
-            egui::Align2::LEFT_TOP,
-            egui::Margin::same(DOCK_PADDING),
-            GlassKind::Capsule,
-            |ui| {
-                ui.set_width(TOOL_SIZE);
-                let max_dock_h = (window_height - dock_top - 210.0).max(200.0);
-                egui::ScrollArea::vertical()
-                .id_salt("tool_scroll")
-                .max_height(max_dock_h)
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    for (mode, icon, name, hint) in [
-                        (EditorTool::Select, Icon::Select, "Select", "Select objects (Q)"),
-                        (
-                            EditorTool::Wall,
-                            Icon::Wall,
-                            "Wall",
-                            "Wall: draw straight or curved walls (L)",
-                        ),
-                        (EditorTool::Edge, Icon::Edge, "Edge", "Edge: edit edges (B)"),
-                        (
-                            EditorTool::Mass,
-                            Icon::Mass,
-                            "Mass",
-                            "Mass: draw blocks; push/pull, inset and taper faces (M)",
-                        ),
-                        (
-                            EditorTool::Opening,
-                            Icon::Opening,
-                            "Opening",
-                            "Opening: windows, doors, niches and oculi in walls (O)",
-                        ),
-                        (
-                            EditorTool::Roof,
-                            Icon::Roof,
-                            "Roof",
-                            "Roof: click a building to put a roof on it, or drag one (G)",
-                        ),
-                        (
-                            EditorTool::RoofPart,
-                            Icon::Dormer,
-                            "Roof part",
-                            "Roof part: dormers, cross gables, chimneys and skylights on roofs (U)",
-                        ),
-                        (
-                            EditorTool::Array,
-                            Icon::Array,
-                            "Array",
-                            "Array: repeat the selection in a line, a ring or along a wall (T)",
-                        ),
-                        (
-                            EditorTool::Fence,
-                            Icon::Fence,
-                            "Fence",
-                            "Fence & railing path: click or drag control points with snapping (P)",
-                        ),
-                    ] {
-                        if chrome::tool_button(ui, icon, name, *tool == mode)
-                            .on_hover_text(hint)
-                            .clicked()
-                        {
-                            *tool = mode;
-                            if mode == EditorTool::Roof {
-                                layout.tab = DockTab::Details;
-                                layout.hide_inspector = false;
-                            }
-                            surface_panel.open = false;
-                        }
-                    }
-                });
-            },
-        );
-    left_anchor.0 = tool_dock_rect.bottom();
-
-    // -----------------------------------------------------------------------
-    // Right Floating Inspector Sheet (resizable)
+    // Inspector (resizable)
     // -----------------------------------------------------------------------
     let mut transform_active = false;
     let mut light_active = false;
     let mut camera_active = false;
     let mut wall_active = false;
-    surface_panel.dock = None;
+    let mut slots = (docks::Details::Hidden, Vec::new());
 
-    let show_inspector = !layout.hide_inspector
-        && (!layout.hide_scene || !layout.hide_details || surface_panel.open);
-    let max_inspector_w = (window_width * 0.38).clamp(284.0, 480.0);
-    layout.inspector_width = layout.inspector_width.clamp(284.0, max_inspector_w);
-    let inspector_h = (window_height - dock_top - MARGIN).max(160.0);
-
-    let inspector_left = if show_inspector {
-        let width = layout.inspector_width;
-        let x = (window_width - MARGIN - width).max(tool_dock_rect.right() + 24.0);
-
-        let (sheet_rect, _) = show_glass_area(
+    if let Some(sheet_rect) = dock.inspector {
+        docks::sheet(
             ctx,
             &mut glass,
-            chrome::INSPECTOR_ID,
-            pos2(x, dock_top),
-            egui::Align2::LEFT_TOP,
-            egui::Margin::symmetric(13, 12),
-            GlassKind::Sheet,
+            docks::INSPECTOR_ID,
+            sheet_rect,
+            Line::Left,
             |ui| {
-                let inner_w = (width - 26.0).max(200.0);
-                let inner_h = (inspector_h - 24.0).max(120.0);
-                ui.set_min_size(vec2(inner_w, inner_h));
-                ui.set_max_size(vec2(inner_w, inner_h));
-
+                let mut body = sheet_rect.with_min_x(sheet_rect.left() + 1.0);
                 if !layout.hide_scene {
-                    let count = objects.iter().count();
-                    pane_heading(ui, "Outliner", |ui| {
-                        chrome::badge(ui, &format!("{count}"));
-                        if crate::cameras::ui::add_camera_button(ui, &mut cameras.spawn_requests) {
+                    let head = body.with_max_y(body.top() + 48.0);
+                    let mut top = ui
+                        .new_child(egui::UiBuilder::new().max_rect(head.shrink2(vec2(13.0, 7.0))));
+                    pane_heading(&mut top, "Object list", |ui| {
+                        if crate::cameras::ui::add_camera_button(ui, &mut cameras.spawn_requests)
+                            | crate::lighting::ui::add_light_menu(ui, &mut lighting.spawn_requests)
+                        {
                             *tool = EditorTool::Select;
                             layout.tab = DockTab::Details;
                             layout.hide_details = false;
-                            surface_panel.open = false;
-                        }
-                        if crate::lighting::ui::add_light_menu(ui, &mut lighting.spawn_requests) {
-                            *tool = EditorTool::Select;
-                            layout.tab = DockTab::Details;
-                            layout.hide_details = false;
-                            surface_panel.open = false;
                         }
                     });
-                    // Recessed glass search pill.
-                    egui::Frame::new()
-                        .fill(FIELD_FILL)
-                        .stroke(Stroke::new(
-                            1.0,
-                            Color32::from_rgba_unmultiplied(255, 255, 255, 24),
-                        ))
-                        .corner_radius(CornerRadius::same(chrome::CONTROL_RADIUS))
-                        .inner_margin(egui::Margin::symmetric(8, 3))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                chrome::glyph(ui, Icon::Search);
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut layout.search)
-                                        .frame(egui::Frame::NONE)
-                                        .desired_width(ui.available_width())
-                                        .hint_text("Find object…"),
-                                );
-                            });
-                        });
-                    ui.add_space(6.0);
-                    let fraction = if surface_panel.open { 0.19 } else { 0.28 };
-                    let list_h = if layout.hide_details && !surface_panel.open {
-                        ui.available_height()
+                    let field = egui::Rect::from_min_size(
+                        head.left_bottom() + vec2(13.0, 0.0),
+                        vec2(body.width() - 27.0, 30.0),
+                    );
+                    ui.put(
+                        field,
+                        egui::TextEdit::singleline(&mut layout.search)
+                            .margin(egui::Margin::symmetric(9, 6))
+                            .hint_text("Find object"),
+                    );
+                    body.min.y = field.bottom() + 8.0;
+                    let list_h = if layout.hide_details {
+                        body.height()
                     } else {
-                        (inner_h * fraction).clamp(64.0, 260.0)
+                        // Whole rows.
+                        let rows = (sheet_rect.height() * 0.3 / chrome::TREE_ROW).floor();
+                        chrome::TREE_ROW * rows.clamp(3.0, 14.0)
                     };
-                    egui::ScrollArea::vertical()
-                        .id_salt("scene_objects")
-                        .auto_shrink([false, false])
-                        .max_height(list_h)
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            let search = layout.search.trim().to_lowercase();
-                            let mut roots: Vec<_> = objects
-                                .iter()
-                                .filter(|item| {
-                                    if search.is_empty() {
-                                        item.5
-                                            .is_none_or(|parent| !objects.contains(parent.parent()))
-                                    } else {
-                                        item.1.is_some_and(|n| {
-                                            n.as_str().to_lowercase().contains(&search)
-                                        }) || item.2.0.to_string() == search
-                                    }
-                                })
-                                .map(|item| (*item.2, item.0))
-                                .collect();
-                            roots.sort();
-                            if roots.is_empty() {
-                                ui.weak("No objects");
-                            }
-                            for (_, entity) in roots {
-                                hierarchy_node(
-                                    ui,
-                                    entity,
-                                    &objects,
-                                    &mut select_requests,
-                                    !search.is_empty(),
-                                );
-                            }
-                        });
-                    ui.add_space(6.0);
-                    if !layout.hide_details || surface_panel.open {
-                        chrome::rule(ui, RULE);
-                        ui.add_space(8.0);
-                    }
+                    let list = body.with_max_y((body.top() + list_h).min(body.bottom()));
+                    let mut rows = ui.new_child(egui::UiBuilder::new().max_rect(list));
+                    rows.set_clip_rect(list);
+                    outliner(
+                        &mut rows,
+                        &objects,
+                        &places,
+                        &levels,
+                        layout.search.trim(),
+                        &mut select_requests,
+                    );
+                    body.min.y = list.bottom() + 8.0;
                 }
 
-                if surface_panel.open {
-                    surface_panel.dock = Some(ui.available_rect_before_wrap());
-                } else if !layout.hide_details {
-                    chrome::tab_strip(
+                if !layout.hide_details {
+                    let tabs = egui::Rect::from_min_size(body.min, vec2(body.width(), 41.0));
+                    if let Some(tab) = chrome::tab_strip(
                         ui,
-                        &mut layout.tab,
+                        tabs,
+                        Some(layout.tab),
                         &[
-                            (DockTab::Details, Icon::Sliders, "Details"),
-                            (DockTab::Look, Icon::Sun, "Look"),
-                            (DockTab::Output, Icon::Export, "Output"),
+                            (DockTab::Details, "Details"),
+                            (DockTab::Look, "Look"),
+                            (DockTab::Output, "Output"),
                         ],
+                    ) {
+                        layout.tab = tab;
+                    }
+                    let page = egui::Rect::from_min_max(
+                        tabs.left_bottom() + vec2(13.0, 0.0),
+                        body.max - vec2(10.0, 0.0),
                     );
+                    let mut page_ui = ui.new_child(egui::UiBuilder::new().max_rect(page));
+                    page_ui.set_clip_rect(page.with_min_x(body.left()).with_max_x(body.right()));
+                    let ui = &mut page_ui;
+                    slots.0 = docks::Details::Away;
+                    let mut wishes = Vec::new();
+                    if layout.tab == DockTab::Details {
+                        slots.0 = docks::Details::Open;
+                        if *tool == EditorTool::Select {
+                            object_heading(ui, &objects, &places, &levels);
+                        }
+                        // Settings of what is selected that other systems draw.
+                        wishes = docks::wishes(ctx);
+                        // Another tool on a wall is not about its windows.
+                        if *tool != EditorTool::Select {
+                            wishes.retain(|(title, _)| *title != "Windows & doors");
+                        }
+                        let alone = !scene.iter().any(|(_, selected, _)| selected.is_some())
+                            && !walls.iter().any(|(_, _, selected, _)| selected.is_some());
+                        for &(title, height) in &wishes {
+                            let most = ui.available_height() * if alone { 0.92 } else { 0.55 };
+                            let size = vec2(ui.available_width(), height.min(most));
+                            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                            slots.1.push((title, rect));
+                        }
+                    }
                     match layout.tab {
                         DockTab::Look => {
                             egui::ScrollArea::vertical()
@@ -968,13 +1069,16 @@ fn draw_workspace(
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
                                     let mut edited = *look;
+                                    let mut next = *display;
                                     panels::look_panel(
                                         ui,
                                         &mut edited,
+                                        &mut next,
                                         &mut capture,
                                         view == ViewMode::Perspective,
                                     );
                                     look.set_if_neq(edited);
+                                    display.set_if_neq(next);
                                     if crate::cameras::ui::look_cameras_section(ui, &mut cameras) {
                                         *tool = EditorTool::Select;
                                         layout.tab = DockTab::Details;
@@ -1031,11 +1135,11 @@ fn draw_workspace(
                                         );
                                     }
                                     EditorTool::Array => {
-                                        section(ui, "Array");
+                                        section(ui, "Repeat");
                                         chrome::card(ui, |ui| {
                                             ui.label(
                                                 RichText::new(
-                                                    "Select objects first, then configure Line, Ring or Along wall in the top bar. Drag to set the step, click to place a ring centre, or click a wall to follow. Press Enter to commit as one undo step.",
+                                                    "Select objects first, then choose Line, Ring or Along wall in the bar above the tools. Drag to set the step, click to place a ring centre, or click a wall to follow. Press Enter to make the copies.",
                                                 )
                                                 .color(MUTED),
                                             );
@@ -1046,7 +1150,7 @@ fn draw_workspace(
                                         chrome::card(ui, |ui| {
                                             ui.label(
                                                 RichText::new(
-                                                    "Click or drag to place control points with snapping. Click the first point to close a loop, or press Enter / Right-click to finish. Select a path to drag points, click midpoints to insert, or right-click points to delete.",
+                                                    "Click or drag to place points with snapping. Click the first point to close a loop, or press Enter / Right-click to finish. Select a path to drag points, click midpoints to insert, or right-click points to delete.",
                                                 )
                                                 .color(MUTED),
                                             );
@@ -1072,7 +1176,31 @@ fn draw_workspace(
                                         chrome::card(ui, |ui| {
                                             ui.label(
                                                 RichText::new(
-                                                    "Click a wall face to cut a window, door, arch or niche; drag to slide it. Click an existing opening to adjust its head, row, orders, arch ring, sill or balcony in the top bar.",
+                                                    "Click a wall face to cut a window, door, arch or niche; drag to slide it. Click an existing opening to adjust its head, row, orders, arch ring, sill or balcony in the bar above the tools.",
+                                                )
+                                                .color(MUTED),
+                                            );
+                                        });
+                                    }
+                                    EditorTool::Paint => {
+                                        section(ui, "Paint");
+                                        chrome::card(ui, |ui| {
+                                            ui.label(
+                                                RichText::new(if brush.arranging {
+                                                    "Click a face that has a material. Drag inside the frame to slide the pattern, a corner to size it, the round handle to turn it. The buttons in the bar above the tools lay it out for you."
+                                                } else {
+                                                    "Pick a material, then click a face to cover it; hold and drag to paint several. Choose Connected to cover a building's whole outside at once. Alt+click picks up a material, R turns its pattern."
+                                                })
+                                                .color(MUTED),
+                                            );
+                                        });
+                                    }
+                                    EditorTool::Shape => {
+                                        section(ui, "Points");
+                                        chrome::card(ui, |ui| {
+                                            ui.label(
+                                                RichText::new(
+                                                    "Click a point, edge or face and drag it, or use the handles (W move, E turn, R size). Shift+click picks more, a box takes all it covers. Hold Shift while dragging the handles to pull a new part out of a face.",
                                                 )
                                                 .color(MUTED),
                                             );
@@ -1157,7 +1285,7 @@ fn draw_workspace(
                                                 &[],
                                                 &rooms.0,
                                             );
-                                        } else if !any_object {
+                                        } else if !any_object && wishes.is_empty() {
                                             actions::guide(ui, &mut actions);
                                         }
                                         ui.collapsing("Architectural cloth", |ui| {
@@ -1171,7 +1299,7 @@ fn draw_workspace(
             },
         );
 
-        // Sleek invisible edge resize grip along the left rim of the floating sheet.
+        // An invisible grip along the left edge resizes it.
         let grip_rect = egui::Rect::from_min_max(
             pos2(sheet_rect.left() - 4.0, sheet_rect.top() + 24.0),
             pos2(sheet_rect.left() + 4.0, sheet_rect.bottom() - 24.0),
@@ -1197,8 +1325,8 @@ fn draw_workspace(
                 if let Some(offset) = layout.resize_offset
                     && let Some(pos) = buttons.release.or(window.cursor_position())
                 {
-                    layout.inspector_width = (window_width - MARGIN - pos.x * scale + offset)
-                        .clamp(284.0, max_inspector_w);
+                    layout.inspector_width =
+                        (window_width - pos.x * scale + offset).clamp(300.0, max_inspector_w);
                 }
                 if buttons.release.is_some() {
                     layout.resize_offset = None;
@@ -1219,28 +1347,30 @@ fn draw_workspace(
                     );
                 }
             });
+    }
+    docks::grant(ctx, slots.0, slots.1);
 
-        sheet_rect.left()
-    } else {
-        window_width
-    };
-
-    // Compute the unobstructed central canvas rect for floating tool bars & status pill.
-    let safe_left = tool_dock_rect.right() + MARGIN;
-    let safe_right = (inspector_left - MARGIN).max(safe_left + 180.0);
-    let safe_top = dock_top;
-    let safe_bottom = (window_height - MARGIN - 36.0 - 8.0).max(safe_top + 120.0);
-    let safe = egui::Rect::from_min_max(pos2(safe_left, safe_top), pos2(safe_right, safe_bottom));
+    // What floats on the canvas stays clear of the docks, the option bars of
+    // the tool and the floors.
+    let bars = docks::begin_bars(ctx, dock.canvas);
+    let safe_min = dock.canvas.min + vec2(2.0 * INSET + floors::WIDTH, INSET);
+    let safe = egui::Rect::from_min_max(
+        safe_min,
+        pos2(
+            (dock.canvas.right() - INSET).max(safe_min.x + 160.0),
+            (dock.canvas.bottom() - bars - INSET).max(safe_min.y + 120.0),
+        ),
+    );
     safe_viewport.set_if_neq(SafeViewport(Some(safe)));
     chrome::publish_safe_rect(ctx, safe);
 
     // -----------------------------------------------------------------------
-    // Bottom Floating Status Pill
+    // Footer: what is going on, the keys that matter now, and the camera
     // -----------------------------------------------------------------------
-    let (readout, hint) = match *tool {
+    let (readout, hints): (String, &[(&str, &str)]) = match *tool {
         EditorTool::Wall if !draw.available => (
             "Wall".to_owned(),
-            "Switch to Perspective or Top to draw walls",
+            &[("", "Switch to the 3D view or Top to draw walls")][..],
         ),
         EditorTool::Wall => (
             draw.readout().map_or_else(
@@ -1250,7 +1380,11 @@ fn draw_workspace(
                     radius.map_or(text.clone(), |r| format!("{text} · R {r:.3} m"))
                 },
             ),
-            "Click or drag endpoints · Esc ends run",
+            &[
+                ("Click", "Next corner"),
+                ("Drag", "Curve or slide"),
+                ("Esc", "End the run"),
+            ][..],
         ),
         EditorTool::Edge => (
             edge_tool.readout.map_or_else(
@@ -1264,41 +1398,129 @@ fn draw_workspace(
                 |width| format!("Width {width:.3} m"),
             ),
             if edge_tool.modal() {
-                "Move or type offset · Wheel / S segments · P profile · Enter confirm"
+                &[
+                    ("Move", "Set or type the width"),
+                    ("Wheel", "Smoothness"),
+                    ("P", "Edge shape"),
+                    ("Enter", "Confirm"),
+                ][..]
             } else {
-                "Shift+click toggle · Drag box select · Ctrl+B bevel"
+                &[
+                    ("Shift", "Add"),
+                    ("Alt", "All in line"),
+                    ("Drag", "Box select"),
+                    ("Ctrl+B", "Round edge"),
+                ][..]
             },
         ),
         EditorTool::Mass => (
-            "Mass".to_owned(),
-            "1 Push · 2 Extrude · 3 Inset · 4 Taper · 5 Bevel · 6 Loop cut · I Inspect",
+            match mass_edit.faces().count() {
+                0 => "Block".to_owned(),
+                1 => "1 face".to_owned(),
+                n => format!("{n} faces"),
+            },
+            &[
+                ("Shift", "Add a face"),
+                ("Alt", "All in a row"),
+                ("1", "Push"),
+                ("2", "Grow"),
+                ("3", "Inner frame"),
+                ("4", "Narrow"),
+                ("5", "Round edge"),
+                ("6", "Cut across"),
+            ][..],
         ),
         EditorTool::Array => (
-            "Array".to_owned(),
-            "1 Line · 2 Ring · 3 Along wall · Enter commit · Ctrl free",
+            "Repeat".to_owned(),
+            &[
+                ("1", "Line"),
+                ("2", "Ring"),
+                ("3", "Along wall"),
+                ("Enter", "Make the copies"),
+                ("Ctrl", "No snap"),
+            ][..],
         ),
         EditorTool::Fence if !fence_draw.available => (
             "Fence".to_owned(),
-            "Switch to Perspective or Top to draw fence paths",
+            &[("", "Switch to the 3D view or Top to draw fences")][..],
         ),
         EditorTool::Fence => (
             fence_draw.readout().map_or_else(
                 || "Fence".to_owned(),
                 |(pts, seg, total)| format!("{pts} pts · {seg:.2} m · Total {total:.2} m"),
             ),
-            "Click or drag points · Shift angle · Ctrl free · Enter / RMB finish · Esc cancel",
+            &[
+                ("Click", "Next post"),
+                ("Shift", "Keep the angle"),
+                ("Ctrl", "No snap"),
+                ("Enter", "Finish"),
+                ("Esc", "Cancel"),
+            ][..],
         ),
         EditorTool::Roof => (
             roof_draw.status.clone(),
-            "Click a building · Drag for a free roof · Shift square · Ctrl no snapping",
+            &[
+                ("Click", "Roof a building"),
+                ("Drag", "Free roof"),
+                ("Shift", "Square"),
+                ("Ctrl", "No snap"),
+            ][..],
         ),
         EditorTool::RoofPart => (
             "Roof part".to_owned(),
-            "Click roof to add · 1 Dormer · 2 Cross gable · 3 Chimney · 4 Skylight",
+            &[
+                ("Click", "Place on a roof"),
+                ("1", "Dormer"),
+                ("2", "Cross gable"),
+                ("3", "Chimney"),
+                ("4", "Skylight"),
+            ][..],
         ),
         EditorTool::Opening => (
             "Opening".to_owned(),
-            "Click wall to cut · 1 Flat · 2 Round · 3 Segmental · 4 Pointed · 5 Oculus",
+            &[
+                ("Click", "Place on a wall"),
+                ("1–5", "Head shape"),
+                ("Esc", "Finish"),
+            ][..],
+        ),
+        EditorTool::Paint if brush.arranging => (
+            "Move pattern".to_owned(),
+            &[
+                ("Click", "Pick a painted face"),
+                ("Drag", "Slide, size or turn"),
+                ("Ctrl", "No snap"),
+                ("V", "Back to paint"),
+            ][..],
+        ),
+        EditorTool::Paint => (
+            "Paint".to_owned(),
+            &[
+                ("Click", "Cover a face"),
+                ("1", "Face"),
+                ("2", "Connected"),
+                ("3", "Object"),
+                ("N", "Remove"),
+                ("Alt", "Pick up"),
+                ("R", "Turn"),
+                ("V", "Move pattern"),
+            ][..],
+        ),
+        EditorTool::Shape => (
+            if shape_edit.picks.is_empty() {
+                "Points".to_owned()
+            } else {
+                shape_edit.picks.describe()
+            },
+            &[
+                ("1", "Points"),
+                ("2", "Edges"),
+                ("3", "Faces"),
+                ("Shift", "Add"),
+                ("Alt", "All in a row"),
+                ("Shift+drag", "Pull out"),
+                ("Delete", "Remove"),
+            ][..],
         ),
         EditorTool::Select => {
             let count = objects.iter().filter(|item| item.3).count();
@@ -1308,7 +1530,12 @@ fn draw_workspace(
                 } else {
                     format!("{count} selected")
                 },
-                "Drag box select · Shift+click toggle · W/E/R transform · RMB fly",
+                &[
+                    ("Drag", "Box select"),
+                    ("Shift", "Add"),
+                    ("W E R", "Position and size"),
+                    ("Right mouse", "Fly"),
+                ][..],
             )
         }
     };
@@ -1318,61 +1545,43 @@ fn draw_workspace(
             scaling_mode: ScalingMode::FixedVertical { viewport_height },
             ..
         }) => (
-            format!("{viewport_height:.2} m"),
-            "RMB / MMB pan, wheel zoom",
+            format!("View {viewport_height:.2} m"),
+            "Right or middle mouse pans, the wheel zooms",
         ),
         _ => (
-            format!("{:.2} m/s", fly_camera.speed),
-            "RMB look, WASD move",
+            format!("Fly {:.2} m/s", fly_camera.speed),
+            "Right mouse looks around, W A S D moves, the wheel sets the speed",
         ),
     };
 
-    let status_max_w = (safe.width() - 24.0).clamp(240.0, 820.0);
-    show_glass_area(
-        ctx,
-        &mut glass,
-        "status_pill",
-        pos2(safe.center().x, window_height - MARGIN),
-        egui::Align2::CENTER_BOTTOM,
-        egui::Margin::symmetric(12, 5),
-        GlassKind::Pill,
-        |ui| {
-            ui.set_max_width(status_max_w);
-            ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 7.0;
-                let (dot, _) = ui.allocate_exact_size(vec2(7.0, 7.0), egui::Sense::hover());
-                ui.painter().circle_filled(dot.center(), 3.5, ACCENT_BRIGHT);
-                ui.label(
-                    RichText::new(readout)
-                        .size(12.0)
-                        .color(Color32::WHITE)
-                        .strong(),
-                );
-                if status_max_w > 360.0 {
-                    chrome::divider(ui);
-                    ui.scope(|ui| {
-                        ui.set_max_width((status_max_w - 220.0).max(90.0));
-                        ui.add(
-                            egui::Label::new(RichText::new(hint).size(11.5).color(MUTED))
-                                .truncate(),
-                        );
-                    });
-                }
-                chrome::divider(ui);
-                let resp = ui
-                    .label(
-                        RichText::new(view_readout)
-                            .monospace()
-                            .size(11.5)
-                            .color(TEXT),
-                    )
-                    .on_hover_text(nav);
+    docks::sheet(ctx, &mut glass, "footer", dock.footer, Line::Top, |ui| {
+        let inside = dock.footer.shrink2(vec2(14.0, 0.0));
+        let right = docks::group(ui, "camera", inside, 1.0, |ui| {
+            let label = RichText::new(view_readout).size(13.0).color(chrome::LABEL);
+            ui.label(label).on_hover_ui(|ui| {
+                ui.label(nav);
                 if let Some(adapter) = &adapter {
-                    resp.on_hover_text(format!("{} ({:?})", adapter.name, adapter.backend));
+                    ui.weak(format!("{} ({:?})", adapter.name, adapter.backend));
                 }
             });
-        },
-    );
+        });
+        let free = inside.with_max_x((right.left() - 20.0).max(inside.left()));
+        docks::group(ui, "keys", free, 0.0, |ui| {
+            ui.spacing_mut().item_spacing.x = 20.0;
+            ui.label(
+                RichText::new(readout)
+                    .size(13.0)
+                    .color(Color32::WHITE)
+                    .strong(),
+            );
+            for (key, what) in hints {
+                // Whole hints only: the last ones go first.
+                if !docks::key_hint(ui, key, what) {
+                    break;
+                }
+            }
+        });
+    });
 
     if !transform_active {
         commit_edit(&mut open_edit, &scene, &mut history);
@@ -1389,7 +1598,7 @@ fn draw_workspace(
     }
     if !wall_active && *wall_edit_owned {
         let label = if *tool == EditorTool::Edge {
-            "Bevel edges"
+            "Round edges"
         } else {
             "Edit wall"
         };
@@ -1424,8 +1633,8 @@ fn transform_controls(
         let shown = if scaling { GizmoSpace::Local } else { *space };
         if ui
             .add_enabled(!scaling, egui::Button::new(shown.label()))
-            .on_hover_text("Transform axes")
-            .on_disabled_hover_text("Scale uses local axes")
+            .on_hover_text("Directions")
+            .on_disabled_hover_text("Size follows the object's own directions")
             .clicked()
         {
             *space = match *space {
@@ -1437,47 +1646,237 @@ fn transform_controls(
 }
 
 /// One scene object row; children are nested under a collapsible header.
-fn hierarchy_node(
+/// The name and floor of what is selected, over its settings.
+fn object_heading(
     ui: &mut egui::Ui,
-    entity: Entity,
     objects: &Query<HierarchyItem>,
-    requests: &mut MessageWriter<SelectRequest>,
-    flat: bool,
+    places: &Query<Place>,
+    levels: &crate::levels::Levels,
 ) {
-    let Ok((_, name, id, selected, children, _, wall, surface)) = objects.get(entity) else {
+    let mut chosen = objects.iter().filter(|item| item.3);
+    let Some(first) = chosen.next() else {
         return;
     };
-    let label = name.map_or_else(|| format!("Object {}", id.0), |name| name.to_string());
-    let mut child_entities: Vec<_> = children
-        .into_iter()
-        .flatten()
-        .filter_map(|child| objects.get(*child).ok().map(|item| (*item.2, item.0)))
-        .collect();
-    child_entities.sort();
+    let more = chosen.count();
+    let (name, note) = if more > 0 {
+        (format!("{} objects", more + 1), String::new())
+    } else {
+        let level = level_of(places, first.0)
+            .and_then(|id| levels.rows.iter().find(|row| row.id == id))
+            .map_or_else(String::new, |row| row.name.clone());
+        (object_name(first.1, first.2), level)
+    };
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), egui::Sense::hover());
+    let note = ui
+        .painter()
+        .layout_no_wrap(note, egui::FontId::proportional(13.0), MUTED);
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        name,
+        egui::FontId::proportional(16.0),
+        Color32::WHITE,
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(
+        (rect.width() - note.size().x - 16.0).max(60.0),
+    );
+    let name = ui.painter().layout_job(job);
+    let y = rect.center().y;
+    let at = pos2(rect.left(), y - name.size().y * 0.5);
+    ui.painter().galley(at, name, Color32::WHITE);
+    let at = pos2(rect.right() - 4.0 - note.size().x, y - note.size().y * 0.5);
+    ui.painter().galley(at, note, MUTED);
+}
 
-    let mut row = |ui: &mut egui::Ui| {
-        let response = chrome::object_row(ui, &label, selected, wall, surface);
-        if response.clicked() {
-            requests.write(SelectRequest {
-                target: Some(entity),
-                toggle: ui.input(|input| input.modifiers.ctrl || input.modifiers.shift),
+fn object_name(name: Option<&Name>, id: &ObjectId) -> String {
+    name.map_or_else(|| format!("Object {}", id.0), |name| name.to_string())
+}
+
+fn level_of(places: &Query<Place>, entity: Entity) -> Option<u64> {
+    let (wall, surface, mass, fixture, fence) = places.get(entity).ok()?;
+    wall.map(|w| w.level)
+        .or(surface.map(|s| s.level))
+        .or(mass.map(|m| m.level))
+        .or(fixture.map(|f| f.level))
+        .or(fence.map(|f| f.level))
+}
+
+/// A line of the Outliner.
+#[derive(Clone, Copy, PartialEq)]
+enum Row {
+    /// Index in the stack of floors; past its end, what stands on none.
+    Floor(usize),
+    Object(Entity),
+}
+
+/// The scene by floor, windows and doors under their wall. Only the rows in
+/// sight are laid out.
+fn outliner(
+    ui: &mut egui::Ui,
+    objects: &Query<HierarchyItem>,
+    places: &Query<Place>,
+    levels: &crate::levels::Levels,
+    search: &str,
+    requests: &mut MessageWriter<SelectRequest>,
+) {
+    let folds = egui::Id::new("outliner_folds");
+    let mut folded = ui.data(|data| {
+        data.get_temp::<std::sync::Arc<std::collections::HashSet<(bool, u64)>>>(folds)
+            .unwrap_or_default()
+    });
+    let stack = levels.stack();
+    let mut rows: Vec<(usize, Row, Option<bool>)> = Vec::new();
+    let mut items: Vec<(ObjectId, Entity)> = objects.iter().map(|item| (*item.2, item.0)).collect();
+    items.sort();
+    let key = |row: Row, id: u64| (matches!(row, Row::Floor(_)), id);
+    let floor_id = |i: usize| stack.get(i).map_or(u64::MAX, |row| row.id);
+    if search.is_empty() {
+        let known: std::collections::HashMap<ObjectId, Entity> = items.iter().copied().collect();
+        let mut held: std::collections::HashMap<Entity, Vec<(ObjectId, Entity)>> =
+            Default::default();
+        let mut floors: Vec<Vec<(ObjectId, Entity)>> = vec![Vec::new(); stack.len() + 1];
+        for &(id, entity) in &items {
+            let parent = objects
+                .get(entity)
+                .ok()
+                .and_then(|item| item.5.map(|parent| parent.parent()))
+                .filter(|parent| objects.contains(*parent));
+            let host = places
+                .get(entity)
+                .ok()
+                .and_then(|place| known.get(&place.3?.host).copied());
+            if let Some(holder) = parent.or(host) {
+                held.entry(holder).or_default().push((id, entity));
+                continue;
+            }
+            let floor = level_of(places, entity)
+                .and_then(|level| stack.iter().position(|row| row.id == level))
+                .unwrap_or(stack.len());
+            floors[floor].push((id, entity));
+        }
+        fn add(
+            at: (ObjectId, Entity),
+            depth: usize,
+            held: &std::collections::HashMap<Entity, Vec<(ObjectId, Entity)>>,
+            folded: &std::collections::HashSet<(bool, u64)>,
+            rows: &mut Vec<(usize, Row, Option<bool>)>,
+        ) {
+            let inside = held.get(&at.1);
+            let open = inside.map(|_| !folded.contains(&(false, at.0.0)));
+            rows.push((depth, Row::Object(at.1), open));
+            if open == Some(true) {
+                for &next in inside.into_iter().flatten() {
+                    add(next, depth + 1, held, folded, rows);
+                }
+            }
+        }
+        for (i, floor) in floors.iter().enumerate() {
+            if floor.is_empty() && i == stack.len() {
+                continue;
+            }
+            let open = !folded.contains(&key(Row::Floor(i), floor_id(i)));
+            rows.push((0, Row::Floor(i), (!floor.is_empty()).then_some(open)));
+            if open {
+                for &item in floor {
+                    add(item, 1, &held, &folded, &mut rows);
+                }
+            }
+        }
+    } else {
+        let search = search.to_lowercase();
+        for &(id, entity) in &items {
+            let named = objects.get(entity).is_ok_and(|item| {
+                item.1
+                    .is_some_and(|name| name.as_str().to_lowercase().contains(&search))
+            });
+            if named || id.0.to_string() == search {
+                rows.push((0, Row::Object(entity), None));
+            }
+        }
+        if rows.is_empty() {
+            ui.horizontal(|ui| {
+                ui.add_space(14.0);
+                ui.weak("No objects");
             });
         }
-    };
-    if flat || child_entities.is_empty() {
-        row(ui);
-    } else {
-        egui::collapsing_header::CollapsingState::load_with_default_open(
-            ui.ctx(),
-            ui.make_persistent_id(id.0),
-            true,
-        )
-        .show_header(ui, row)
-        .body(|ui| {
-            for (_, child) in child_entities {
-                hierarchy_node(ui, child, objects, requests, false);
+    }
+
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let mut toggled = None;
+    let mut area = egui::ScrollArea::vertical()
+        .id_salt("scene_objects")
+        .auto_shrink([false, false]);
+    // What was picked in the scene comes into sight.
+    let seen = egui::Id::new("outliner_seen");
+    let chosen = objects.iter().find(|item| item.3).map(|item| item.0);
+    let (last, offset) = ui
+        .data(|data| data.get_temp::<(Option<Entity>, f32)>(seen))
+        .unwrap_or_default();
+    if chosen != last
+        && let Some(at) = rows
+            .iter()
+            .position(|(_, row, _)| chosen.is_some_and(|e| *row == Row::Object(e)))
+    {
+        let top = at as f32 * chrome::TREE_ROW;
+        let height = ui.available_height();
+        if top < offset || top + chrome::TREE_ROW > offset + height {
+            area = area.vertical_scroll_offset((top - height * 0.4).max(0.0));
+        }
+    }
+    let shown = area.show_rows(ui, chrome::TREE_ROW, rows.len(), |ui, shown| {
+        for &(depth, row, open) in &rows[shown] {
+            match row {
+                Row::Floor(i) => {
+                    let (name, icon) = stack
+                        .get(i)
+                        .map_or(("Scene", Icon::World), |row| (&row.name, Icon::Building));
+                    let (response, arrow) = chrome::tree_row(ui, depth, open, icon, name, false);
+                    if arrow || response.clicked() {
+                        toggled = Some(key(row, floor_id(i)));
+                    }
+                }
+                Row::Object(entity) => {
+                    let Ok(item) = objects.get(entity) else {
+                        continue;
+                    };
+                    let icon = object_icon(places.get(entity).ok(), item.6, item.7);
+                    let name = object_name(item.1, item.2);
+                    let (response, arrow) = chrome::tree_row(ui, depth, open, icon, &name, item.3);
+                    if arrow {
+                        toggled = Some(key(row, item.2.0));
+                    } else if response.clicked() {
+                        requests.write(SelectRequest {
+                            target: Some(entity),
+                            toggle: ui.input(|input| input.modifiers.ctrl || input.modifiers.shift),
+                        });
+                    }
+                }
             }
-        });
+        }
+    });
+    let now = (chosen, shown.state.offset.y);
+    ui.data_mut(|data| data.insert_temp(seen, now));
+    if let Some(key) = toggled {
+        let set = std::sync::Arc::make_mut(&mut folded);
+        if !set.remove(&key) {
+            set.insert(key);
+        }
+        ui.data_mut(|data| data.insert_temp(folds, folded));
+    }
+}
+
+fn object_icon(
+    place: Option<Place>,
+    wall: bool,
+    surface: Option<&crate::surfaces::Surface>,
+) -> Icon {
+    match (place, surface) {
+        (_, Some(s)) if s.roof => Icon::Roof,
+        (_, Some(s)) if s.ceiling => Icon::Ceiling,
+        (_, Some(_)) => Icon::Floor,
+        _ if wall => Icon::WallObject,
+        (Some((_, _, Some(_), ..)), _) => Icon::Mass,
+        (Some((.., Some(_), _)), _) => Icon::Opening,
+        (Some((.., Some(_))), _) => Icon::Fence,
+        _ => Icon::Object,
     }
 }
 
@@ -1504,7 +1903,7 @@ fn details_panel(
         return false;
     };
     let current = *primary;
-    section(ui, "Transform");
+    section(ui, "Position and size");
     if count > 1 {
         ui.weak(format!("Editing {count} objects"));
     }
@@ -1525,7 +1924,7 @@ fn details_panel(
                 for (i, axis) in ["X", "Y", "Z"].iter().enumerate() {
                     ui.label(
                         RichText::new(*axis)
-                            .size(11.0)
+                            .size(12.5)
                             .strong()
                             .color(AXIS_COLORS[i]),
                     );
@@ -1539,7 +1938,7 @@ fn details_panel(
                 if let Some(i) = row {
                     edit = Some(TransformField::Rotation(i));
                 }
-                let row = vector_row(ui, "Scale", &mut scale, 0.01, "", Some(0.001), &mut active);
+                let row = vector_row(ui, "Size", &mut scale, 0.01, "", Some(0.001), &mut active);
                 if let Some(i) = row {
                     edit = Some(TransformField::Scale(i));
                 }
@@ -1602,7 +2001,7 @@ fn commit_edit(
             })
         })
         .collect();
-    history.record(Transaction::new("Edit transform", changes));
+    history.record(Transaction::new("Move, turn or resize", changes));
 }
 
 /// Label and three color-coded X/Y/Z fields; returns the index of the edited one.
@@ -1648,15 +2047,15 @@ fn snap_controls(ui: &mut egui::Ui, snap: &mut Snapping) {
     step_menu(ui, "Move", &mut snap.translate, &TRANSLATE_STEPS, |m| {
         format!("{m} m")
     })
-    .on_hover_text("[ / ] change the move step. Hold Ctrl to bypass snapping.");
+    .on_hover_text("[ / ] change the move step. Hold Ctrl to turn snapping off.");
     step_menu(ui, "Rotate", &mut snap.rotate, &ROTATE_STEPS, |d| {
         format!("{d}°")
     });
-    step_menu(ui, "Scale", &mut snap.scale, &SCALE_STEPS, |f| {
+    step_menu(ui, "Size", &mut snap.scale, &SCALE_STEPS, |f| {
         format!("{f}")
     });
     ui.separator();
-    ui.checkbox(&mut snap.surface, "Snap to surfaces")
+    crate::workspace::chrome::checkbox(ui, &mut snap.surface, "Snap to surfaces")
         .on_hover_text("Moving drops the selection onto the surface under the cursor");
 }
 
@@ -1700,17 +2099,17 @@ fn wall_defaults_panel(ui: &mut egui::Ui, defaults: &mut WallDefaults) {
             for (label, value, min) in [
                 ("Height", &mut defaults.height, 0.01),
                 ("Thickness", &mut defaults.thickness, 0.01),
-                ("Elevation", &mut defaults.elevation, -1000.0),
+                ("Height from ground", &mut defaults.elevation, -1000.0),
                 ("Corner radius", &mut defaults.corner_radius, 0.0),
             ] {
                 ui.label(label);
-                ui.add_sized(chrome::FIELD, metres(value, min));
+                ui.add_sized(chrome::field(ui), metres(value, min));
                 ui.end_row();
             }
-            ui.label("Arc segments");
+            ui.label("Curve smoothness");
             ui.add_enabled_ui(defaults.shape == WallShape::Arc, |ui| {
                 ui.add_sized(
-                    chrome::FIELD,
+                    chrome::field(ui),
                     egui::DragValue::new(&mut defaults.segments).range(2..=MAX_ARC_SEGMENTS),
                 );
             });
@@ -1854,7 +2253,7 @@ fn wall_details(
             let lines = walls.iter().find(|(i, ..)| **i == id)?.3?;
             lines.junction_widths[edge.index() - (WallEdge::COUNT - 4)]
         };
-        let (op, busy) = bevel_section(ui, "Edge bevel", &selection, &targets, junction_width);
+        let (op, busy) = bevel_section(ui, "Rounded edge", &selection, &targets, junction_width);
         if paired {
             ui.weak("Edits apply to both sides of the corner.");
         }
@@ -1933,10 +2332,10 @@ fn bevel_section(
 
     section(ui, title);
     chrome::card(ui, |ui| {
-        ui.label(RichText::new(selection).size(11.5).color(MUTED));
+        ui.label(RichText::new(selection).size(13.0).color(MUTED));
         ui.add_space(3.0);
         if ui
-            .add(egui::Checkbox::new(&mut enabled, "Enabled").indeterminate(mixed_enabled))
+            .add(crate::workspace::chrome::Check::new(&mut enabled, "Enabled").mixed(mixed_enabled))
             .changed()
         {
             op = Some(BevelOp::Enabled(enabled));
@@ -1946,16 +2345,19 @@ fn bevel_section(
             properties("bevel_details").show(ui, |ui| {
                 ui.label("Width");
                 let r = ui
-                    .add_sized(chrome::FIELD, metres(&mut primary.width, 0.0).speed(0.001))
-                    .on_hover_text("Distance the bevel cuts into each face");
+                    .add_sized(
+                        chrome::field(ui),
+                        metres(&mut primary.width, 0.0).speed(0.001),
+                    )
+                    .on_hover_text("How far the rounding cuts into each face");
                 active |= r.dragged() || r.has_focus();
                 if r.changed() {
                     op = Some(BevelOp::Width(primary.width));
                 }
                 ui.end_row();
-                ui.label("Segments");
+                ui.label("Smoothness");
                 let r = ui.add_sized(
-                    chrome::FIELD,
+                    chrome::field(ui),
                     egui::DragValue::new(&mut primary.segments).range(1..=16),
                 );
                 active |= r.dragged() || r.has_focus();
@@ -1965,7 +2367,7 @@ fn bevel_section(
                 ui.end_row();
             });
             ui.add_space(6.0);
-            ui.label(RichText::new("Profile").color(MUTED));
+            ui.label(RichText::new("Edge shape").color(MUTED));
             ui.horizontal(|ui| {
                 let width = (ui.available_width() - ui.spacing().item_spacing.x) * 0.5;
                 for profile in [BevelProfile::Chamfer, BevelProfile::Round] {
@@ -1984,7 +2386,7 @@ fn bevel_section(
             });
         });
         if mixed_values && controls_enabled {
-            ui.weak("Width and segments show the first edge. Edits apply to the selection.");
+            ui.weak("Width and smoothness show the first edge. Edits apply to the selection.");
         }
         let limit = targets
             .iter()
@@ -2000,7 +2402,7 @@ fn bevel_section(
             .reduce(f32::min);
         if let Some(limit) = limit {
             ui.label(RichText::new(format!("Limited to {limit:.3} m")).color(ACCENT_BRIGHT))
-                .on_hover_text("Effective width after fitting the bevel to the available geometry");
+                .on_hover_text("The width that fits here");
         }
     });
     (op, active)
@@ -2038,7 +2440,7 @@ fn wall_fields(
             let mut length = w.length();
             ui.label("Length");
             let r = ui
-                .add_sized(chrome::FIELD, metres(&mut length, 0.01))
+                .add_sized(chrome::field(ui), metres(&mut length, 0.01))
                 .on_hover_text("Distance between the ends");
             track(r, WallOp::Length(length), &mut op);
             ui.end_row();
@@ -2050,10 +2452,15 @@ fn wall_fields(
                     WallOp::Height as fn(f32) -> WallOp,
                 ),
                 ("Thickness", &mut w.thickness, 0.01, WallOp::Thickness),
-                ("Elevation", &mut w.elevation, -1000.0, WallOp::Elevation),
+                (
+                    "Height from ground",
+                    &mut w.elevation,
+                    -1000.0,
+                    WallOp::Elevation,
+                ),
             ] {
                 ui.label(label);
-                let r = ui.add_sized(chrome::FIELD, metres(value, min));
+                let r = ui.add_sized(chrome::field(ui), metres(value, min));
                 track(r, make(*value), &mut op);
                 ui.end_row();
             }
@@ -2067,16 +2474,16 @@ fn wall_fields(
             let limit = w.length() * 0.5;
             let r = ui
                 .add_sized(
-                    chrome::FIELD,
+                    chrome::field(ui),
                     metres(&mut w.bulge, -limit).range(-limit..=limit),
                 )
                 .on_hover_text("Distance from the midpoint to the straight path");
             track(r, WallOp::Bulge(w.bulge), &mut op);
             ui.end_row();
-            ui.label("Arc segments");
+            ui.label("Curve smoothness");
             let r = ui
                 .add_sized(
-                    chrome::FIELD,
+                    chrome::field(ui),
                     egui::DragValue::new(&mut w.segments).range(2..=MAX_ARC_SEGMENTS),
                 )
                 .on_hover_text("Straight pieces per curve");
@@ -2084,7 +2491,7 @@ fn wall_fields(
             ui.end_row();
             ui.label("Corner radius");
             let r = ui
-                .add_sized(chrome::FIELD, metres(&mut w.corner_radius, 0.0))
+                .add_sized(chrome::field(ui), metres(&mut w.corner_radius, 0.0))
                 .on_hover_text("Rounds the joint between two straight walls");
             track(r, WallOp::CornerRadius(w.corner_radius), &mut op);
             ui.end_row();
@@ -2117,7 +2524,7 @@ fn wall_fields(
     targets.swap(0, primary_index);
     let (bevel_op, busy) = bevel_section(
         ui,
-        "Top edge bevel",
+        "Rounded top edge",
         "All four top edges",
         &targets,
         |_, _| None,

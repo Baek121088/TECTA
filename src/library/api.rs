@@ -9,8 +9,8 @@ use super::{Entry, Library, Meta, Status};
 use crate::history::ObjectSnapshot;
 use crate::placement::Placement;
 use crate::scene::{ObjectId, ObjectIds};
-use crate::walls::Face;
 use crate::walls::fixtures::OpeningMeta;
+use crate::walls::{Face, Wall};
 
 pub(crate) struct AssetInfo {
     pub path: PathBuf,
@@ -91,7 +91,8 @@ impl Library {
     }
 
     pub(crate) fn change(&mut self, path: &Path, change: AssetChange) -> bool {
-        let Some(entry) = self.entries.iter_mut().find(|e| e.meta.path == path) else {
+        let own = |e: &&mut Entry| e.meta.path == path && !e.meta.bundled;
+        let Some(entry) = self.entries.iter_mut().find(own) else {
             return false;
         };
         let Meta {
@@ -147,7 +148,8 @@ impl Library {
     /// The Unregister button: the source file and placed copies stay.
     pub(crate) fn forget(&mut self, path: &Path) -> bool {
         let count = self.entries.len();
-        self.entries.retain(|e| e.meta.path != path);
+        self.entries
+            .retain(|e| e.meta.path != path || e.meta.bundled);
         self.targets.clear();
         if self.entries.len() == count {
             return false;
@@ -175,13 +177,11 @@ impl Library {
     }
 
     /// The objects a drop of a window or door asset on a wall makes.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn attached(
         &self,
         path: &Path,
         ids: &mut ObjectIds,
-        host: ObjectId,
-        level: u64,
+        (host, wall): (ObjectId, &Wall),
         at: f32,
         front: Face,
     ) -> Option<Vec<ObjectSnapshot>> {
@@ -189,10 +189,10 @@ impl Library {
         match &entry.status {
             Status::Ready(model) => Some(model.fixture_snapshots(
                 &entry.meta,
-                entry.meta.opening?,
+                entry.meta.flush(entry.meta.opening?, wall.thickness),
                 ids,
                 host,
-                level,
+                wall.level,
                 at,
                 front,
             )),

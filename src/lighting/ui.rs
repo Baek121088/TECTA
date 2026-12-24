@@ -2,7 +2,7 @@
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use bevy_egui::egui::{self, Color32, CornerRadius, RichText, Stroke, vec2};
+use bevy_egui::egui::{self, Color32, RichText, Stroke, vec2};
 
 use super::hdri::HdriEnvironment;
 use super::{
@@ -12,14 +12,9 @@ use super::{
 use crate::history::{Change, History, Transaction};
 use crate::scene::ObjectId;
 use crate::selection::Selected;
+use crate::workspace::chrome::{ACCENT_FILL, ACCENT_RIM, MUTED, ON_ACCENT, TEXT, card, section};
 
-const TEXT: Color32 = Color32::from_rgb(245, 245, 245);
-const MUTED: Color32 = Color32::from_rgb(180, 180, 180);
 const WARN: Color32 = Color32::from_rgb(245, 190, 110);
-const ON_ACCENT: Color32 = Color32::from_gray(30);
-const ACCENT_FILL: Color32 = Color32::from_gray(238);
-const ACCENT_RIM: Color32 = Color32::from_rgb(255, 255, 255);
-const WELL_FILL: Color32 = Color32::from_rgba_premultiplied(14, 14, 14, 14);
 
 /// Bundled system parameters for workspace lighting & HDRI UI, keeping
 /// `workspace::draw_workspace` well within Bevy's parameter tuple limit.
@@ -44,21 +39,6 @@ pub(crate) struct OpenLightEdit {
     before: Vec<(ObjectId, SceneLight)>,
 }
 
-fn card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new()
-        .fill(WELL_FILL)
-        .stroke(Stroke::new(1.0, Color32::from_white_alpha(32)))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(egui::Margin::symmetric(11, 9))
-        .show(ui, add_contents);
-}
-
-fn section_heading(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(6.0);
-    ui.label(RichText::new(title).size(12.5).strong().color(TEXT));
-    ui.add_space(4.0);
-}
-
 fn pill_button(ui: &mut egui::Ui, label: &str, selected: bool, width: f32) -> egui::Response {
     let mut btn =
         egui::Button::new(RichText::new(label).color(if selected { ON_ACCENT } else { TEXT }))
@@ -78,7 +58,7 @@ pub(crate) fn place_lights_section(
     light_count: usize,
 ) -> bool {
     let mut spawned = false;
-    section_heading(ui, "Place lights");
+    section(ui, "Place lights");
     card(ui, |ui| {
         let spacing = ui.spacing().item_spacing.x;
         let width = ((ui.available_width() - spacing * 2.0) / 3.0).max(56.0);
@@ -99,7 +79,7 @@ pub(crate) fn place_lights_section(
             1 => "1 placed light in scene (select to edit in Details).".to_owned(),
             n => format!("{n} placed lights in scene (select to edit in Details)."),
         };
-        ui.label(RichText::new(summary).size(11.0).color(MUTED));
+        ui.label(RichText::new(summary).size(12.5).color(MUTED));
     });
     spawned
 }
@@ -111,7 +91,7 @@ pub(crate) fn add_light_menu(
     spawn_requests: &mut MessageWriter<SpawnLightRequest>,
 ) -> bool {
     let mut spawned = false;
-    ui.menu_button(RichText::new("+ Light").size(11.5).color(TEXT), |ui| {
+    ui.menu_button(RichText::new("+ Light").size(13.0).color(TEXT), |ui| {
         for kind in LightKind::ALL {
             if ui.button(kind.label()).on_hover_text(kind.hint()).clicked() {
                 spawn_requests.write(SpawnLightRequest(kind));
@@ -127,12 +107,10 @@ pub(crate) fn add_light_menu(
 
 /// HDRI environment sky & IBL controls for the Look tab.
 pub(crate) fn hdri_section(ui: &mut egui::Ui, hdri: &mut HdriEnvironment) {
-    section_heading(ui, "Environment (HDRI)");
+    section(ui, "Sky picture (HDRI)");
     card(ui, |ui| {
-        ui.checkbox(&mut hdri.enabled, "Use HDRI environment")
-            .on_hover_text(
-                "Replace the procedural atmosphere sky with a loaded HDRI/PNG cubemap for sky and IBL",
-            );
+        crate::workspace::chrome::checkbox(ui, &mut hdri.enabled, "Use a sky picture (HDRI)")
+            .on_hover_text("Light the scene with a sky picture instead of the built-in sky");
         ui.add_space(4.0);
 
         ui.add_enabled_ui(hdri.enabled, |ui| {
@@ -140,6 +118,7 @@ pub(crate) fn hdri_section(ui: &mut egui::Ui, hdri: &mut HdriEnvironment) {
                 let text_w = (ui.available_width() - 102.0).max(80.0);
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut hdri.path)
+                        .margin(egui::Margin::symmetric(8, 5))
                         .desired_width(text_w)
                         .hint_text("Path to .png or .hdr…"),
                 );
@@ -148,7 +127,7 @@ pub(crate) fn hdri_section(ui: &mut egui::Ui, hdri: &mut HdriEnvironment) {
                 }
                 if ui
                     .button("Browse…")
-                    .on_hover_text("Pick a PNG or Radiance HDR equirectangular image")
+                    .on_hover_text("Pick a 360° sky picture (PNG or HDR)")
                     .clicked()
                 {
                     hdri.browse_requested = true;
@@ -156,7 +135,7 @@ pub(crate) fn hdri_section(ui: &mut egui::Ui, hdri: &mut HdriEnvironment) {
                 if !hdri.path.is_empty()
                     && ui
                         .small_button("×")
-                        .on_hover_text("Clear file and use procedural fallback")
+                        .on_hover_text("Clear the file and use the built-in sky")
                         .clicked()
                 {
                     hdri.clear_file();
@@ -185,11 +164,11 @@ pub(crate) fn hdri_section(ui: &mut egui::Ui, hdri: &mut HdriEnvironment) {
                             .suffix(" cd/m²")
                             .max_decimals(0),
                     )
-                    .on_hover_text("Physical luminance scale in candela per square metre");
+                    .on_hover_text("How bright the sky picture is, in candela per square metre");
                     ui.end_row();
 
                     ui.label(RichText::new("Sky backdrop").color(MUTED));
-                    ui.checkbox(&mut hdri.sky_visible, "Visible");
+                    crate::workspace::chrome::checkbox(ui, &mut hdri.sky_visible, "Visible");
                     ui.end_row();
                 });
 
@@ -201,15 +180,15 @@ pub(crate) fn hdri_section(ui: &mut egui::Ui, hdri: &mut HdriEnvironment) {
             };
             ui.label(
                 RichText::new(hdri.status.summary())
-                    .size(11.0)
+                    .size(12.5)
                     .color(status_color),
             );
         });
 
         if !hdri.enabled {
             ui.label(
-                RichText::new("Off: existing sun and atmospheric sky presets remain active.")
-                    .size(11.0)
+                RichText::new("Off: the sun and the built-in sky light the scene.")
+                    .size(12.5)
                     .color(MUTED),
             );
         }
@@ -234,11 +213,11 @@ pub(crate) fn light_details_panel(
     let before_primary = *primary_ref;
     let mut edited = before_primary;
 
-    section_heading(ui, "Light");
+    section(ui, "Light");
     if selected_count > 1 {
         ui.label(
             RichText::new(format!("Editing {selected_count} lights"))
-                .size(11.0)
+                .size(12.5)
                 .color(MUTED),
         );
     }
@@ -262,12 +241,11 @@ pub(crate) fn light_details_panel(
         });
         ui.add_space(6.0);
 
-        if ui.checkbox(&mut edited.enabled, "Enabled").changed() {
+        if crate::workspace::chrome::checkbox(ui, &mut edited.enabled, "Enabled").changed() {
             changed = true;
         }
-        if ui
-            .checkbox(&mut edited.shadows, "Cast shadows")
-            .on_hover_text("Enable real-time shadow map for this light")
+        if crate::workspace::chrome::checkbox(ui, &mut edited.shadows, "Cast shadows")
+            .on_hover_text("This light casts shadows")
             .changed()
         {
             changed = true;
@@ -416,7 +394,7 @@ pub(crate) fn light_details_panel(
 
                 match edited.kind {
                     LightKind::Point => {
-                        ui.label(RichText::new("Source radius").color(MUTED));
+                        ui.label(RichText::new("Bulb size").color(MUTED));
                         let r = ui.add(
                             egui::DragValue::new(&mut edited.radius)
                                 .speed(0.005)
@@ -429,7 +407,7 @@ pub(crate) fn light_details_panel(
                         ui.end_row();
                     }
                     LightKind::Spot => {
-                        ui.label(RichText::new("Inner cone").color(MUTED));
+                        ui.label(RichText::new("Bright centre").color(MUTED));
                         let max_inner = edited.outer_angle_deg.clamp(1.0, 89.0);
                         let r = ui.add(
                             egui::DragValue::new(&mut edited.inner_angle_deg)
@@ -442,7 +420,7 @@ pub(crate) fn light_details_panel(
                         changed |= r.changed();
                         ui.end_row();
 
-                        ui.label(RichText::new("Outer cone").color(MUTED));
+                        ui.label(RichText::new("Beam edge").color(MUTED));
                         let r = ui.add(
                             egui::DragValue::new(&mut edited.outer_angle_deg)
                                 .speed(0.5)
@@ -458,7 +436,7 @@ pub(crate) fn light_details_panel(
                         }
                         ui.end_row();
 
-                        ui.label(RichText::new("Source radius").color(MUTED));
+                        ui.label(RichText::new("Bulb size").color(MUTED));
                         let r = ui.add(
                             egui::DragValue::new(&mut edited.radius)
                                 .speed(0.005)
@@ -505,13 +483,13 @@ pub(crate) fn light_details_panel(
                 "{:.0} lm · {:.0} cd (glTF punctual)",
                 edited.intensity_lumens, cd
             ))
-            .size(11.0)
+            .size(12.5)
             .color(MUTED),
         );
         if edited.kind == LightKind::Area {
             ui.label(
-                RichText::new("Emissive panel + wide shadow-casting SpotLight (-Z).")
-                    .size(10.5)
+                RichText::new("A glowing panel that lights a wide area in front of it.")
+                    .size(12.5)
                     .color(MUTED),
             );
         }

@@ -1,4 +1,5 @@
-//! Shared geometry and monochrome controls for the blurred workspace panels.
+//! Theme and shared controls of the workspace panels: dark, flat and grey, with
+//! one blue for the tool in hand, the selection and ticks.
 
 use std::sync::Arc;
 
@@ -10,64 +11,60 @@ use bevy_egui::egui::{
 use super::icons::{self, Icon};
 use crate::glass::{GlassKind, GlassSurfaces};
 
-const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
-    Color32::from_rgba_premultiplied(
-        ((r as u16 * a as u16 + 127) / 255) as u8,
-        ((g as u16 * a as u16 + 127) / 255) as u8,
-        ((b as u16 * a as u16 + 127) / 255) as u8,
-        a,
-    )
-}
+/// Text on panels.
+pub(crate) const TEXT: Color32 = Color32::from_gray(242);
+/// Names of fields and other quiet but often read text.
+pub(crate) const LABEL: Color32 = Color32::from_gray(208);
+/// Notes and what is switched off.
+pub(crate) const MUTED: Color32 = Color32::from_gray(184);
+/// Ink on selected controls.
+pub(crate) const ON_ACCENT: Color32 = Color32::WHITE;
+/// Lines and marks that point something out in the viewport.
+pub(super) const ACCENT: Color32 = Color32::WHITE;
+pub(super) const ACCENT_BRIGHT: Color32 = Color32::WHITE;
+/// Selected controls, open tabs and primary buttons.
+pub(crate) const ACCENT_FILL: Color32 = Color32::from_gray(72);
+pub(crate) const ACCENT_RIM: Color32 = Color32::from_gray(96);
+/// The one colour of the interface: the tool in hand, the selected object and
+/// what is ticked. Nothing else.
+pub(crate) const ACTIVE_FILL: Color32 = Color32::from_rgb(42, 114, 196);
+/// Frame of the chosen library picture.
+pub(super) const ACTIVE_LINE: Color32 = Color32::from_rgb(90, 162, 240);
 
-/// Primary crisp white text over dark obsidian glass.
-pub(super) const TEXT: Color32 = Color32::from_rgb(245, 245, 245);
-/// Secondary neutral silver metadata & labels.
-pub(super) const MUTED: Color32 = Color32::from_rgb(180, 180, 180);
-/// Ink for selected controls.
-pub(super) const ON_ACCENT: Color32 = Color32::from_gray(30);
-/// Pure monochrome white accent (active indicators, sliders, highlights).
-pub(super) const ACCENT: Color32 = Color32::from_rgb(255, 255, 255);
-/// Luminous pure-white highlight for icons and status indicators on black glass.
-pub(super) const ACCENT_BRIGHT: Color32 = Color32::from_rgb(255, 255, 255);
-/// Crisp inverted pure-white fill for selected buttons, active tabs and primary actions.
-pub(super) const ACCENT_FILL: Color32 = Color32::from_gray(238);
-/// Crisp white border for active controls.
-pub(super) const ACCENT_RIM: Color32 = Color32::from_rgb(255, 255, 255);
-
-/// Frosted pill fill for interactive buttons and drag fields inside glass sheets.
-pub(super) const GLASS_CONTROL: Color32 = rgba(255, 255, 255, 18);
-/// Hovered control lift.
-pub(super) const RAISED: Color32 = rgba(255, 255, 255, 36);
-/// Pressed / open control state.
-const PRESSED: Color32 = rgba(255, 255, 255, 54);
-/// Recessed well for text fields, drag values and segmented tracks.
-pub(super) const FIELD_FILL: Color32 = rgba(16, 16, 16, 138);
-/// Delicate translucent hairline divider inside glass panels.
-pub(super) const RULE: Color32 = rgba(255, 255, 255, 30);
-/// Subtle specular rim stroke for inner cards & popups.
-pub(super) const RIM: Color32 = rgba(255, 255, 255, 44);
-/// Solid smoked obsidian backdrop for dynamic egui popups, menus and tooltips.
-pub(super) const POPUP_FILL: Color32 = Color32::from_rgb(32, 32, 32);
+/// Fill of quiet buttons and badges.
+pub(super) const GLASS_CONTROL: Color32 = Color32::from_gray(40);
+/// Hovered control.
+pub(super) const RAISED: Color32 = Color32::from_gray(50);
+/// Pressed or open control.
+const PRESSED: Color32 = Color32::from_gray(62);
+/// Fields for text and numbers.
+pub(super) const FIELD_FILL: Color32 = Color32::from_gray(17);
+/// Hairline between groups.
+pub(super) const RULE: Color32 = Color32::from_gray(56);
+/// Outline of buttons, fields and floating windows.
+pub(super) const RIM: Color32 = Color32::from_gray(74);
+/// Menus and tooltips.
+pub(super) const POPUP_FILL: Color32 = Color32::from_gray(36);
 /// Fully opaque fill shared by every panel, bar, floating window and readout.
 /// The scene and neighbouring panels' text must never read through a panel.
-pub(crate) const PANEL_FILL: Color32 = Color32::from_rgb(26, 26, 26);
-/// Subtle inner card fill for grouped sections inside the inspector sheet.
-pub(super) const WELL_FILL: Color32 = rgba(255, 255, 255, 14);
+pub(crate) const PANEL_FILL: Color32 = Color32::from_gray(28);
 
-/// Monochrome axis luminance gradation matching the 3D transform gizmo (X white, Y silver, Z slate).
+/// Axis greys matching the 3D transform gizmo (X white, Y silver, Z slate).
 pub(super) const AXIS_COLORS: [Color32; 3] = [
-    Color32::from_rgb(245, 245, 245),
-    Color32::from_rgb(180, 180, 180),
-    Color32::from_rgb(122, 122, 122),
+    Color32::from_gray(245),
+    Color32::from_gray(190),
+    Color32::from_gray(150),
 ];
 
-pub(super) const FIELD: [f32; 2] = [124.0, 25.0];
+/// Size of a field that fills its row.
+pub(crate) fn field(ui: &egui::Ui) -> [f32; 2] {
+    [ui.available_width().clamp(80.0, 240.0), 28.0]
+}
+
 pub(super) const MARGIN: f32 = 14.0;
-/// Logical points. Inset controls and their surrounding panel share a centre of curvature.
-pub(crate) const CONTROL_RADIUS: u8 = 6;
-pub(super) const DOCK_PADDING: i8 = 6;
-pub(super) const TOOL_SIZE: f32 = 38.0;
-pub(crate) const PANEL_RADIUS: u8 = CONTROL_RADIUS + DOCK_PADDING as u8;
+/// Logical points.
+pub(crate) const CONTROL_RADIUS: u8 = 5;
+pub(crate) const PANEL_RADIUS: u8 = 6;
 
 /// Loads clean system UI fonts: Segoe UI Variable (or Segoe UI), Cascadia Mono
 /// (or Consolas) for aligned numbers, and Malgun Gothic for Hangul names.
@@ -118,23 +115,23 @@ pub(super) fn apply_theme(ctx: &egui::Context) {
         ..Default::default()
     };
     for (text_style, font) in [
-        (TextStyle::Heading, FontId::proportional(14.5)),
-        (TextStyle::Body, FontId::proportional(12.5)),
-        (TextStyle::Button, FontId::proportional(12.5)),
-        (TextStyle::Small, FontId::proportional(11.0)),
-        (TextStyle::Monospace, FontId::monospace(11.5)),
+        (TextStyle::Heading, FontId::proportional(16.0)),
+        (TextStyle::Body, FontId::proportional(14.0)),
+        (TextStyle::Button, FontId::proportional(14.0)),
+        (TextStyle::Small, FontId::proportional(12.5)),
+        (TextStyle::Monospace, FontId::monospace(13.0)),
     ] {
         style.text_styles.insert(text_style, font);
     }
     let s = &mut style.spacing;
-    s.button_padding = vec2(9.0, 4.5);
-    s.interact_size = vec2(36.0, 24.0);
-    s.item_spacing = vec2(6.0, 5.0);
+    s.button_padding = vec2(9.0, 4.0);
+    s.interact_size = vec2(40.0, 28.0);
+    s.item_spacing = vec2(6.0, 6.0);
     s.indent = 14.0;
     s.menu_margin = egui::Margin::same(7);
     s.window_margin = egui::Margin::same(14);
     s.combo_width = 104.0;
-    s.scroll.bar_width = 4.0;
+    s.scroll.bar_width = 6.0;
     s.scroll.floating_allocated_width = 8.0;
     s.scroll.bar_inner_margin = 3.0;
     s.scroll.bar_outer_margin = 2.0;
@@ -148,27 +145,27 @@ pub(super) fn apply_theme(ctx: &egui::Context) {
     v.window_corner_radius = CornerRadius::same(PANEL_RADIUS);
     v.menu_corner_radius = CornerRadius::same(PANEL_RADIUS);
     v.window_shadow = Shadow {
-        offset: [0, 10],
-        blur: 28,
+        offset: [0, 4],
+        blur: 14,
         spread: 0,
         color: Color32::from_black_alpha(115),
     };
     v.popup_shadow = Shadow {
-        offset: [0, 8],
-        blur: 24,
+        offset: [0, 4],
+        blur: 14,
         spread: 0,
         color: Color32::from_black_alpha(120),
     };
     v.extreme_bg_color = FIELD_FILL;
     v.text_edit_bg_color = Some(FIELD_FILL);
-    v.faint_bg_color = WELL_FILL;
+    v.faint_bg_color = GLASS_CONTROL;
     v.code_bg_color = FIELD_FILL;
     v.weak_text_color = Some(MUTED);
-    v.selection.bg_fill = rgba(255, 255, 255, 52);
+    v.selection.bg_fill = ACCENT_FILL;
     v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
     v.hyperlink_color = ACCENT_BRIGHT;
     v.text_cursor.stroke = Stroke::new(1.5, ACCENT_BRIGHT);
-    v.warn_fg_color = Color32::from_rgb(215, 215, 215);
+    v.warn_fg_color = Color32::from_gray(215);
     v.error_fg_color = Color32::from_rgb(255, 255, 255);
     v.striped = false;
     v.slider_trailing_fill = true;
@@ -186,12 +183,11 @@ pub(super) fn apply_theme(ctx: &egui::Context) {
             &mut v.widgets.inactive,
             GLASS_CONTROL,
             FIELD_FILL,
-            rgba(255, 255, 255, 38),
+            RIM,
             TEXT,
         ),
         (&mut v.widgets.hovered, RAISED, RAISED, RIM, Color32::WHITE),
         // egui also uses the active foreground for strong labels on the panel.
-        // Selected buttons set their own light background and dark ink.
         (&mut v.widgets.active, PRESSED, PRESSED, RIM, TEXT),
         (&mut v.widgets.open, PRESSED, PRESSED, RIM, Color32::WHITE),
     ] {
@@ -288,8 +284,7 @@ pub(crate) fn safe_window<'a>(
         };
         // A reopened window whose old place is still free stays where it was.
         if previous.is_none_or(|rect| rect.left() != x) {
-            // Below the contextual tool capsule at the top of the canvas.
-            window = window.current_pos(pos2(x, safe.top() + 56.0));
+            window = window.current_pos(pos2(x, safe.top()));
         }
         list[index].x = x;
         list[index].width = width;
@@ -338,9 +333,6 @@ fn free_x(
             .min_by(f32::total_cmp)
     })
 }
-
-/// Area id, and so layer, of the inspector sheet. Docked content draws on it.
-pub(crate) const INSPECTOR_ID: &str = "inspector_sheet";
 
 /// Renders a floating container and registers its exact rect with
 /// the GPU blur pass on the same frame.
@@ -397,6 +389,41 @@ pub(crate) fn readout_pill(
     );
 }
 
+/// A readout with the sign and colour of how a preview fits.
+pub(crate) fn sign_pill(
+    ctx: &egui::Context,
+    glass: &mut GlassSurfaces,
+    id: &'static str,
+    pos: egui::Pos2,
+    fit: crate::ghost::Fit,
+    text: &str,
+) {
+    let area = egui::Area::new(egui::Id::new(id))
+        .order(egui::Order::Tooltip)
+        .interactable(false)
+        .fixed_pos(pos)
+        .show(ctx, |ui| {
+            glass_frame(CONTROL_RADIUS, egui::Margin::symmetric(10, 5)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 7.0;
+                    ui.add(egui::Label::new(
+                        RichText::new(fit.sign())
+                            .monospace()
+                            .strong()
+                            .color(fit.ink()),
+                    ));
+                    ui.add(egui::Label::new(RichText::new(text).monospace().color(TEXT)).extend());
+                });
+            });
+        });
+    glass.push_logical(
+        area.response.rect,
+        f32::from(CONTROL_RADIUS),
+        GlassKind::Pill,
+        ctx.pixels_per_point(),
+    );
+}
+
 /// How a library tile is drawn.
 pub(crate) struct Tile {
     pub selected: bool,
@@ -414,17 +441,17 @@ pub(crate) fn tile(
     painter.rect_filled(
         picture,
         CONTROL_RADIUS,
-        Color32::from_rgba_unmultiplied(12, 12, 12, if state.hovered { 120 } else { 175 }),
+        Color32::from_gray(if state.hovered { 44 } else { 17 }),
     );
     let border = if state.selected {
-        Stroke::new(2.0, Color32::WHITE)
+        Stroke::new(2.0, ACTIVE_LINE)
     } else {
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 28))
+        Stroke::new(1.0, RULE)
     };
     painter.rect_stroke(picture, CONTROL_RADIUS, border, egui::StrokeKind::Inside);
     let mut job = egui::text::LayoutJob::simple_singleline(
         name.to_owned(),
-        egui::FontId::proportional(11.5),
+        egui::FontId::proportional(12.5),
         if state.selected { Color32::WHITE } else { TEXT },
     );
     job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 2.0);
@@ -480,125 +507,227 @@ pub(crate) fn handle_badge(
     area.inner
 }
 
-/// Subtle translucent card well for grouping related inspector properties.
-pub(super) fn card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new()
-        .fill(WELL_FILL)
-        .stroke(Stroke::new(1.0, rgba(255, 255, 255, 32)))
-        .corner_radius(CornerRadius::same(PANEL_RADIUS))
-        .inner_margin(egui::Margin::symmetric(11, 9))
-        .show(ui, add_contents);
+/// The contents of a [`section`]: nothing while it is folded.
+pub(crate) fn card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
+    let now = ui.ctx().cumulative_pass_nr();
+    let folded = ui.data(|data| data.get_temp::<(u64, bool)>(fold_id(ui)));
+    if folded.is_some_and(|(pass, folded)| pass == now && folded) {
+        return;
+    }
+    ui.scope(add_contents);
+    ui.add_space(6.0);
 }
 
-/// A panel's heading with trailing metadata/controls.
+/// Where a ui remembers whether its latest section is folded.
+fn fold_id(ui: &egui::Ui) -> egui::Id {
+    ui.id().with("section fold")
+}
+
+/// A panel's heading with trailing controls.
 pub(super) fn pane_heading(ui: &mut egui::Ui, name: &str, trailing: impl FnOnce(&mut egui::Ui)) {
-    let height = 28.0;
+    let height = 34.0;
     ui.allocate_ui_with_layout(
         vec2(ui.available_width(), height),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             ui.set_min_height(height);
-            ui.label(RichText::new(name).size(13.5).color(TEXT).strong());
+            ui.label(RichText::new(name).size(15.0).color(TEXT).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), trailing);
         },
     );
-    ui.add_space(4.0);
 }
 
-/// Segmented tabs on a recessed track.
+/// Tabs across the whole of `rect`; the open one is underlined.
+/// Returns the tab that was clicked.
 pub(super) fn tab_strip<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
-    current: &mut T,
-    tabs: &[(T, Icon, &str)],
-) {
-    let height = 34.0;
-    let total_w = ui.available_width();
-    let (track_rect, _) = ui.allocate_exact_size(vec2(total_w, height), egui::Sense::hover());
-    let painter = ui.painter();
-    let pad = 3.0;
-    let track_r = f32::from(CONTROL_RADIUS) + pad;
-    painter.rect_filled(track_rect, track_r, FIELD_FILL);
-    painter.rect_stroke(
-        track_rect,
-        track_r,
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 20)),
-        egui::StrokeKind::Inside,
-    );
-
-    let inner = track_rect.shrink(pad);
-    let count = tabs.len().max(1) as f32;
-    let tab_w = inner.width() / count;
-
-    for (idx, &(tab, icon, name)) in tabs.iter().enumerate() {
-        let open = *current == tab;
-        let rect = egui::Rect::from_min_size(
-            pos2(inner.left() + idx as f32 * tab_w, inner.top()),
-            vec2(tab_w, inner.height()),
-        );
-        let response = ui.interact(rect, ui.id().with(("tab", idx)), egui::Sense::click());
+    rect: egui::Rect,
+    current: Option<T>,
+    tabs: &[(T, &str)],
+) -> Option<T> {
+    let mut clicked = None;
+    // Longer names get more of the strip.
+    let font = FontId::proportional(14.0);
+    let galleys: Vec<_> = tabs
+        .iter()
+        .map(|&(tab, name)| {
+            let color = if current == Some(tab) {
+                Color32::WHITE
+            } else {
+                MUTED
+            };
+            ui.painter()
+                .layout_no_wrap(name.to_owned(), font.clone(), color)
+        })
+        .collect();
+    let inner = rect.shrink2(vec2(6.0, 0.0));
+    let text: f32 = galleys.iter().map(|galley| galley.size().x).sum();
+    let pad = (inner.width() - text) / tabs.len().max(1) as f32;
+    let mut left = inner.left();
+    for (&(tab, name), galley) in tabs.iter().zip(galleys) {
+        let open = current == Some(tab);
+        let right = left + galley.size().x + pad;
+        let place = egui::Rect::from_x_y_ranges(left..=right, rect.y_range());
+        left = right;
+        let response = ui.interact(place, ui.id().with(("tab", name)), egui::Sense::click());
         response
             .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, open, name));
-        let thumb_r = CONTROL_RADIUS;
-        if open {
-            // Crisp inverted white pill thumb.
-            painter.rect_filled(rect, thumb_r, ACCENT_FILL);
-            painter.rect_stroke(
-                rect,
-                thumb_r,
-                Stroke::new(1.0, ACCENT_RIM),
-                egui::StrokeKind::Inside,
-            );
-        } else if response.hovered() {
-            painter.rect_filled(
-                rect,
-                thumb_r,
-                Color32::from_rgba_unmultiplied(255, 255, 255, 18),
-            );
+        let painter = ui.painter();
+        if !open && (response.hovered() || response.has_focus()) {
+            painter.rect_filled(place.shrink2(vec2(2.0, 5.0)), CONTROL_RADIUS, RAISED);
         }
-        let color = if open {
-            ON_ACCENT
-        } else if response.hovered() {
-            TEXT
-        } else {
-            MUTED
-        };
-        let galley = painter.layout_no_wrap(name.to_owned(), FontId::proportional(12.0), color);
-        let content_w = 14.0 + 5.0 + galley.size().x;
-        let start_x = rect.center().x - content_w * 0.5;
-        let glyph =
-            egui::Rect::from_min_size(pos2(start_x, rect.center().y - 7.0), vec2(14.0, 14.0));
-        icons::paint(painter, glyph, icon, color);
-        painter.galley(
-            pos2(glyph.right() + 5.0, rect.center().y - galley.size().y * 0.5),
-            galley,
-            color,
-        );
+        painter.galley(place.center() - galley.size() * 0.5, galley, TEXT);
+        if open {
+            painter.hline(place.x_range(), rect.bottom() - 1.0, (2.0, TEXT));
+        }
         if response.clicked() {
-            *current = tab;
+            clicked = Some(tab);
         }
     }
-    ui.add_space(8.0);
+    let painter = ui.painter();
+    painter.hline(rect.x_range(), rect.top() + 0.5, (1.0, RULE));
+    if current.is_none() {
+        painter.hline(rect.x_range(), rect.bottom() - 0.5, (1.0, RULE));
+    }
+    clicked
 }
 
-/// A full-width subtle translucent hairline.
-pub(super) fn rule(ui: &mut egui::Ui, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
-    ui.painter()
-        .hline(rect.x_range(), rect.center().y, (1.0, color));
+/// Heading of a group of settings, under a hairline. A click folds the
+/// [`card`] that follows it.
+pub(crate) fn section(ui: &mut egui::Ui, name: &str) {
+    ui.add_space(2.0);
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), 32.0), egui::Sense::click());
+    let kept = ui.id().with(("folded", name));
+    let mut folded = ui.data(|data| data.get_temp(kept).unwrap_or(false));
+    if response.clicked() {
+        folded = !folded;
+        ui.data_mut(|data| data.insert_temp(kept, folded));
+    }
+    let now = ui.ctx().cumulative_pass_nr();
+    let latest = fold_id(ui);
+    ui.data_mut(|data| data.insert_temp(latest, (now, folded)));
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, !folded, name)
+    });
+    let painter = ui.painter();
+    painter.hline(ui.clip_rect().x_range(), rect.top() + 0.5, (1.0, RULE));
+    icons::paint(
+        painter,
+        egui::Rect::from_center_size(pos2(rect.left() + 5.0, rect.center().y), vec2(13.0, 13.0)),
+        if folded {
+            Icon::ChevronRight
+        } else {
+            Icon::ChevronDown
+        },
+        if response.hovered() { TEXT } else { MUTED },
+    );
+    // egui has no bold weight: drawn twice a hair apart.
+    let galley =
+        painter.layout_no_wrap(name.to_owned(), FontId::proportional(14.0), Color32::WHITE);
+    let at = pos2(rect.left() + 18.0, rect.center().y - galley.size().y * 0.5);
+    painter.galley(at + vec2(0.4, 0.0), galley.clone(), Color32::WHITE);
+    painter.galley(at, galley, Color32::WHITE);
 }
 
-/// Inspector group heading.
-pub(super) fn section(ui: &mut egui::Ui, name: &str) {
-    ui.add_space(6.0);
-    ui.label(RichText::new(name).size(12.5).color(TEXT).strong());
-    ui.add_space(4.0);
+/// A tick box. Ticked is one of the few things that show in colour.
+pub(crate) struct Check<'a> {
+    value: &'a mut bool,
+    text: egui::WidgetText,
+    mixed: bool,
+}
+
+impl<'a> Check<'a> {
+    pub(crate) fn new(value: &'a mut bool, text: impl Into<egui::WidgetText>) -> Self {
+        Self {
+            value,
+            text: text.into(),
+            mixed: false,
+        }
+    }
+
+    /// Neither on nor off, as with several objects that differ.
+    pub(crate) fn mixed(mut self, mixed: bool) -> Self {
+        self.mixed = mixed;
+        self
+    }
+}
+
+impl egui::Widget for Check<'_> {
+    fn ui(self, ui: &mut egui::Ui) -> egui::Response {
+        const BOX: f32 = 17.0;
+        let Self { value, text, mixed } = self;
+        let wrap = (ui.available_width() - BOX - 9.0).max(40.0);
+        let galley = text.into_galley(ui, None, wrap, TextStyle::Body);
+        let size = vec2(
+            BOX + 9.0 + galley.size().x,
+            galley.size().y.max(ui.spacing().interact_size.y),
+        );
+        let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click());
+        if response.clicked() {
+            *value = !*value;
+            response.mark_changed();
+        }
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::WidgetType::Checkbox,
+                ui.is_enabled(),
+                *value,
+                galley.text(),
+            )
+        });
+        if ui.is_rect_visible(rect) {
+            let painter = ui.painter();
+            let place = egui::Rect::from_min_size(
+                pos2(rect.left(), rect.center().y - BOX * 0.5),
+                egui::Vec2::splat(BOX),
+            );
+            let lit = response.hovered() || response.has_focus();
+            if *value || mixed {
+                painter.rect_filled(place, 4.0, ACTIVE_FILL);
+            } else {
+                painter.rect_filled(place, 4.0, FIELD_FILL);
+            }
+            if lit || !(*value || mixed) {
+                let line = if lit {
+                    Color32::WHITE
+                } else {
+                    Color32::from_gray(150)
+                };
+                let stroke = Stroke::new(1.5, line);
+                painter.rect_stroke(place, 4.0, stroke, egui::StrokeKind::Inside);
+            }
+            let at = |x: f32, y: f32| place.min + vec2(x, y);
+            let stroke = Stroke::new(2.0, Color32::WHITE);
+            if mixed {
+                painter.line_segment([at(4.5, 8.5), at(12.5, 8.5)], stroke);
+            } else if *value {
+                let points = vec![at(4.0, 8.8), at(7.3, 12.0), at(13.0, 5.4)];
+                painter.add(egui::Shape::line(points, stroke));
+            }
+            painter.galley(
+                pos2(place.right() + 9.0, rect.center().y - galley.size().y * 0.5),
+                galley,
+                TEXT,
+            );
+        }
+        response
+    }
+}
+
+pub(crate) fn checkbox(
+    ui: &mut egui::Ui,
+    value: &mut bool,
+    text: impl Into<egui::WidgetText>,
+) -> egui::Response {
+    ui.add(Check::new(value, text))
 }
 
 pub(crate) fn properties(id: &'static str) -> egui::Grid {
     egui::Grid::new(id)
         .num_columns(2)
-        .min_col_width(94.0)
-        .spacing([8.0, 5.0])
+        .min_col_width(96.0)
+        .spacing([8.0, 6.0])
 }
 
 #[derive(Clone, Copy)]
@@ -735,7 +864,33 @@ pub(crate) fn slider(
     }
 }
 
-/// Icon colour for a control's state (jet-black on inverted white pills).
+/// A small slider without a number, in the look of [`slider`].
+pub(crate) fn size_slider(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    name: &str,
+) -> egui::Response {
+    let (rect, mut response) =
+        ui.allocate_exact_size(vec2(84.0, 28.0), egui::Sense::click_and_drag());
+    let travel = rect.x_range().shrink(8.0);
+    if let Some(pointer) = response.interact_pointer_pos() {
+        *value = egui::remap_clamp(pointer.x, travel, range.clone());
+        response.mark_changed();
+    }
+    response.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), f64::from(*value), name));
+    let x = egui::remap_clamp(*value, range, travel);
+    let y = rect.center().y;
+    let painter = ui.painter();
+    for (end, grey) in [(travel.max, 108), (x, 225)] {
+        let rail = egui::Rect::from_min_max(pos2(travel.min, y - 2.0), pos2(end, y + 2.0));
+        painter.rect_filled(rail, 2.0, Color32::from_gray(grey));
+    }
+    painter.circle_filled(pos2(x, y), 7.0, Color32::WHITE);
+    response
+}
+
+/// Icon colour for a control's state.
 fn ink(ui: &egui::Ui, response: &egui::Response, selected: bool) -> Color32 {
     if !ui.is_enabled() {
         MUTED.gamma_multiply(0.50)
@@ -748,7 +903,7 @@ fn ink(ui: &egui::Ui, response: &egui::Response, selected: bool) -> Color32 {
     }
 }
 
-const TOOL_GLYPH: f32 = 17.0;
+const TOOL_GLYPH: f32 = 20.0;
 
 /// A toolbar button: an icon, optionally followed by a label.
 pub(super) fn icon_button(
@@ -768,24 +923,6 @@ pub(super) fn icon_button(
     paint_icon_button(ui, button, icon, selected)
 }
 
-/// An [`icon_button`] whose label is cut short past `max_width`.
-pub(super) fn icon_button_clipped(
-    ui: &mut egui::Ui,
-    icon: Icon,
-    label: &str,
-    selected: bool,
-    max_width: f32,
-) -> egui::Response {
-    ui.scope(|ui| {
-        ui.set_max_width(max_width);
-        let glyph = Atom::custom("tool_icon".into(), egui::Vec2::splat(TOOL_GLYPH));
-        let text = RichText::new(label).color(if selected { ON_ACCENT } else { TEXT });
-        let button = egui::Button::new((glyph, text)).truncate();
-        paint_icon_button(ui, button, icon, selected)
-    })
-    .inner
-}
-
 fn paint_icon_button(
     ui: &mut egui::Ui,
     button: egui::Button<'_>,
@@ -795,7 +932,7 @@ fn paint_icon_button(
     let mut button = button
         .selected(selected)
         .frame_when_inactive(selected)
-        .min_size(vec2(28.0, 28.0));
+        .min_size(vec2(32.0, 32.0));
     if selected {
         button = button
             .fill(ACCENT_FILL)
@@ -815,7 +952,7 @@ fn paint_icon_button(
     button.response
 }
 
-/// A frosted toolbar menu trigger with an inline downward chevron.
+/// A toolbar menu trigger with an inline downward chevron.
 pub(super) fn icon_menu<R>(
     ui: &mut egui::Ui,
     icon: Option<Icon>,
@@ -830,7 +967,7 @@ pub(super) fn icon_menu<R>(
         None => egui::Button::new((label, Atom::grow(), caret)),
     }
     .frame_when_inactive(false)
-    .min_size(vec2(min_width, 28.0));
+    .min_size(vec2(min_width, 32.0));
     let (response, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, contents);
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
     let color = if !ui.is_enabled() {
@@ -862,102 +999,190 @@ pub(super) fn icon_menu<R>(
     response
 }
 
-/// Keep the accessible name on the button, with its description in the tooltip.
+/// A tool in the dock: its icon over its name, or the icon alone when `named`
+/// is off. The accessible name stays on the button either way.
 pub(super) fn tool_button(
     ui: &mut egui::Ui,
+    size: egui::Vec2,
     icon: Icon,
     label: &str,
+    named: bool,
     active: bool,
 ) -> egui::Response {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::Vec2::splat(TOOL_SIZE), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), active, label)
     });
     let painter = ui.painter();
     if active {
-        painter.rect_filled(rect, CONTROL_RADIUS, ACCENT_FILL);
+        painter.rect_filled(rect, PANEL_RADIUS, ACTIVE_FILL);
     } else if response.hovered() || response.has_focus() {
-        painter.rect_filled(rect, CONTROL_RADIUS, RAISED);
+        painter.rect_filled(rect, PANEL_RADIUS, RAISED);
     }
-    icons::paint(
-        painter,
-        icons_rect(rect, 21.0),
-        icon,
-        ink(ui, &response, active),
-    );
+    let color = ink(ui, &response, active);
+    let glyph = if named {
+        rect.translate(vec2(0.0, -11.0))
+    } else {
+        rect
+    };
+    icons::paint(painter, icons_rect(glyph, 28.0), icon, color);
+    if named {
+        painter.text(
+            pos2(rect.center().x, rect.bottom() - 15.0),
+            egui::Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(13.0),
+            color,
+        );
+    }
     response
+}
+
+/// One of a few: joined buttons in one outline, each an icon or a word.
+/// Returns the one that was clicked.
+pub(super) fn segments<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    current: Option<T>,
+    options: &[(T, Option<Icon>, &str, &str)],
+) -> Option<T> {
+    const HEIGHT: f32 = 32.0;
+    let mut picked = None;
+    let font = FontId::proportional(14.0);
+    let widths: Vec<f32> = options
+        .iter()
+        .map(|(_, icon, name, _)| match icon {
+            Some(_) => 36.0,
+            None => {
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap((*name).to_owned(), font.clone(), TEXT);
+                (galley.size().x + 20.0).round()
+            }
+        })
+        .collect();
+    let (rect, _) = ui.allocate_exact_size(vec2(widths.iter().sum(), HEIGHT), egui::Sense::hover());
+    let mut left = rect.left();
+    let last = options.len().saturating_sub(1);
+    for (i, (&(value, icon, name, hint), width)) in options.iter().zip(widths).enumerate() {
+        let place = egui::Rect::from_min_size(pos2(left, rect.top()), vec2(width, HEIGHT));
+        left += width;
+        let on = current == Some(value);
+        let response = ui
+            .interact(place, ui.id().with(("segment", name)), egui::Sense::click())
+            .on_hover_text(hint);
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::RadioButton, ui.is_enabled(), on, name)
+        });
+        let end = |outer: bool| if outer { CONTROL_RADIUS } else { 0 };
+        let radius = CornerRadius {
+            nw: end(i == 0),
+            sw: end(i == 0),
+            ne: end(i == last),
+            se: end(i == last),
+        };
+        let painter = ui.painter();
+        if on {
+            painter.rect_filled(place, radius, ACCENT_FILL);
+        } else if response.hovered() || response.has_focus() {
+            painter.rect_filled(place, radius, RAISED);
+        }
+        if i > 0 {
+            painter.vline(place.left(), place.y_range(), (1.0, RIM));
+        }
+        let color = if on || !ui.is_enabled() {
+            ink(ui, &response, on)
+        } else {
+            LABEL
+        };
+        match icon {
+            Some(icon) => icons::paint(painter, icons_rect(place, 19.0), icon, color),
+            None => {
+                painter.text(
+                    place.center(),
+                    egui::Align2::CENTER_CENTER,
+                    name,
+                    font.clone(),
+                    color,
+                );
+            }
+        }
+        if response.clicked() {
+            picked = Some(value);
+        }
+    }
+    let line = Stroke::new(1.0, RIM);
+    ui.painter()
+        .rect_stroke(rect, CONTROL_RADIUS, line, egui::StrokeKind::Inside);
+    picked
 }
 
 fn icons_rect(rect: egui::Rect, size: f32) -> egui::Rect {
     egui::Rect::from_center_size(rect.center(), vec2(size, size))
 }
 
-/// A muted icon beside a field, such as the search pill.
-pub(super) fn glyph(ui: &mut egui::Ui, icon: Icon) {
-    let (rect, _) = ui.allocate_exact_size(vec2(16.0, 22.0), egui::Sense::hover());
-    icons::paint(ui.painter(), icons_rect(rect, 14.0), icon, MUTED);
-}
-
-/// A delicate vertical glass hairline between groups in a horizontal capsule.
+/// A vertical hairline between groups in a bar.
 pub(super) fn divider(ui: &mut egui::Ui) {
-    let (r, _) = ui.allocate_exact_size(vec2(8.0, 18.0), egui::Sense::hover());
+    let (r, _) = ui.allocate_exact_size(vec2(9.0, 22.0), egui::Sense::hover());
     ui.painter().vline(r.center().x, r.y_range(), (1.0, RULE));
 }
 
-/// Compact pill count badge (e.g., object count in the Outliner header).
-pub(super) fn badge(ui: &mut egui::Ui, text: &str) {
-    egui::Frame::new()
-        .fill(GLASS_CONTROL)
-        .stroke(Stroke::new(
-            1.0,
-            Color32::from_rgba_unmultiplied(255, 255, 255, 24),
-        ))
-        .corner_radius(CornerRadius::same(CONTROL_RADIUS))
-        .inner_margin(egui::Margin::symmetric(7, 2))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.0).color(MUTED));
-        });
-}
-
-pub(super) fn object_row(
+/// A row of the Outliner. `open` is given for rows that hold others.
+/// Returns the row, and whether its arrow was clicked.
+pub(super) fn tree_row(
     ui: &mut egui::Ui,
+    depth: usize,
+    open: Option<bool>,
+    icon: Icon,
     name: &str,
     selected: bool,
-    wall: bool,
-    surface: Option<&crate::surfaces::Surface>,
-) -> egui::Response {
-    let glyph = Atom::custom("object_icon".into(), vec2(14.0, 14.0));
-    let text = RichText::new(name).color(if selected { ON_ACCENT } else { TEXT });
-    let mut button = egui::Button::new((glyph, text, Atom::grow()))
-        .truncate()
-        .frame_when_inactive(selected)
-        .min_size(vec2(ui.available_width(), 24.0))
-        .selected(selected);
+) -> (egui::Response, bool) {
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), TREE_ROW), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), selected, name)
+    });
+    let left = rect.left() + 10.0 + 18.0 * depth as f32;
+    let y = rect.center().y;
+    let square =
+        |x: f32, size: f32| egui::Rect::from_center_size(pos2(x, y), egui::Vec2::splat(size));
     if selected {
-        button = button
-            .fill(ACCENT_FILL)
-            .stroke(Stroke::new(1.0, ACCENT_RIM));
+        ui.painter().rect_filled(rect, 0.0, ACTIVE_FILL);
+    } else if response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(rect, 0.0, RAISED);
     }
-    let button = button.atom_ui(ui);
-    let Some((_, rect)) = button.custom_rects().next() else {
-        return button.response;
-    };
-    let icon = match surface {
-        Some(s) if s.roof => Icon::Roof,
-        Some(s) if s.ceiling => Icon::Ceiling,
-        Some(_) => Icon::Floor,
-        None if wall => Icon::WallObject,
-        None => Icon::Object,
-    };
-    icons::paint(
-        ui.painter(),
-        rect,
-        icon,
-        if selected { ON_ACCENT } else { MUTED },
+    let ink = if selected { Color32::WHITE } else { MUTED };
+    let mut toggled = false;
+    if let Some(open) = open {
+        let place = square(left + 6.0, 22.0);
+        let arrow = ui.interact(place, response.id.with("arrow"), egui::Sense::click());
+        toggled = arrow.clicked();
+        let icon = if open {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        };
+        icons::paint(
+            ui.painter(),
+            square(left + 6.0, 13.0),
+            icon,
+            if arrow.hovered() { Color32::WHITE } else { ink },
+        );
+    }
+    icons::paint(ui.painter(), square(left + 26.0, 18.0), icon, ink);
+    let start = left + 42.0;
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        name.to_owned(),
+        FontId::proportional(14.0),
+        if selected { Color32::WHITE } else { TEXT },
     );
-    button.response
+    job.wrap = egui::text::TextWrapping::truncate_at_width((rect.right() - 12.0 - start).max(20.0));
+    let galley = ui.painter().layout_job(job);
+    ui.painter()
+        .galley(pos2(start, y - galley.size().y * 0.5), galley, TEXT);
+    (response, toggled)
 }
+
+pub(super) const TREE_ROW: f32 = 29.0;
 
 /// Clickable cross-section swatch for a straight cut or a round cut.
 pub(super) fn profile_choice(
@@ -999,23 +1224,27 @@ pub(super) fn profile_choice(
     button.response
 }
 
-/// Luminous TECTA wordmark in clean letter-spaced type. It is also the
-/// project menu button: it lifts on hover and while the menu is open.
+/// The TECTA wordmark, which is also the project menu.
 pub(super) fn brand(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) -> egui::Response {
     let text = RichText::new("TECTA")
-        .size(12.5)
-        .extra_letter_spacing(2.2)
+        .size(15.0)
+        .extra_letter_spacing(1.4)
         .color(Color32::WHITE)
         .strong();
-    let button = egui::Button::new(text).frame_when_inactive(false);
+    let caret = Atom::custom("menu_caret".into(), vec2(8.0, 14.0));
+    let button = egui::Button::new((text, caret))
+        .frame_when_inactive(false)
+        .min_size(vec2(0.0, 32.0));
     let (response, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, contents);
+    let right = response.rect.right() - ui.spacing().button_padding.x - 4.0;
+    icons::caret(ui.painter(), pos2(right, response.rect.center().y), MUTED);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// A row with a name on the left and its keys on the right. Returns whether
 /// it was clicked.
 pub(super) fn key_row(ui: &mut egui::Ui, name: &str, keys: &str, active: bool) -> bool {
-    let size = vec2(ui.available_width(), 24.0);
+    let size = vec2(ui.available_width(), 27.0);
     let sense = if active {
         egui::Sense::click()
     } else {
@@ -1031,12 +1260,12 @@ pub(super) fn key_row(ui: &mut egui::Ui, name: &str, keys: &str, active: bool) -
     }
     let keys = painter.layout_no_wrap(
         keys.to_owned(),
-        egui::FontId::monospace(11.0),
+        egui::FontId::monospace(12.5),
         if lit { Color32::WHITE } else { TEXT },
     );
     let chip = egui::Rect::from_min_size(
-        pos2(rect.right() - keys.size().x - 16.0, rect.center().y - 9.0),
-        vec2(keys.size().x + 12.0, 18.0),
+        pos2(rect.right() - keys.size().x - 16.0, rect.center().y - 10.0),
+        vec2(keys.size().x + 12.0, 20.0),
     );
     if !keys.is_empty() {
         painter.rect_filled(chip, CONTROL_RADIUS, FIELD_FILL);
@@ -1052,7 +1281,7 @@ pub(super) fn key_row(ui: &mut egui::Ui, name: &str, keys: &str, active: bool) -
             pos2(rect.left() + 6.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             name,
-            egui::FontId::proportional(13.0),
+            egui::FontId::proportional(14.0),
             if active { TEXT } else { MUTED },
         );
     if active {
@@ -1064,39 +1293,68 @@ pub(super) fn key_row(ui: &mut egui::Ui, name: &str, keys: &str, active: bool) -
     }
 }
 
-/// Compact shading controls for the top-center blur capsule.
-pub(super) fn shading(ui: &mut egui::Ui, settings: &mut crate::rendering::DisplaySettings) {
-    if ui
-        .add_enabled_ui(settings.random, |ui| {
-            icon_button(ui, Icon::Shuffle, None, false)
+/// The padlock beside a sill: closed, new windows all go at this height and
+/// none moves up or down; open, they go where the pointer is.
+pub(crate) fn padlock(
+    ui: &mut egui::Ui,
+    lock: &mut crate::walls::openings::SillLock,
+    sill: f32,
+    words: bool,
+) {
+    let on = lock.0.is_some();
+    let icon = if on { Icon::Locked } else { Icon::Unlocked };
+    let text = match lock.0 {
+        Some(at) => format!("Height kept at {at:.2} m"),
+        None => "Keep this height".to_owned(),
+    };
+    if icon_button(ui, icon, words.then_some(&text), on)
+        .on_hover_text(if on {
+            "Every new window goes at this height, and dragging keeps it. Click to place freely"
+        } else {
+            "Windows go where the pointer is. Click to keep every new one at this height"
         })
-        .inner
-        .on_hover_text("Reassign viewport colours")
-        .on_disabled_hover_text("Reassign viewport colours (Random only)")
         .clicked()
+    {
+        lock.0 = if on { None } else { Some(sill) };
+    }
+}
+
+/// How the scene is shaded, for the header.
+pub(super) fn shading(
+    ui: &mut egui::Ui,
+    settings: &mut crate::rendering::DisplaySettings,
+    grid: &mut crate::grid::GridView,
+) {
+    if settings.random
+        && icon_button(ui, Icon::Shuffle, None, false)
+            .on_hover_text("New random colours")
+            .clicked()
     {
         settings.seed = settings.seed.wrapping_add(1);
     }
 
-    if icon_button(ui, Icon::Random, Some("Random"), settings.random)
-        .on_hover_text("Solid colour per object")
-        .clicked()
-    {
-        settings.random = true;
-    }
-    if icon_button(ui, Icon::Material, Some("Material"), !settings.random)
-        .on_hover_text("Original materials")
-        .clicked()
-    {
-        settings.random = false;
+    if let Some(random) = segments(
+        ui,
+        Some(settings.random),
+        &[
+            (true, None, "Random", "Solid colour per object"),
+            (false, None, "Material", "Original materials"),
+        ],
+    ) {
+        settings.random = random;
     }
 
-    divider(ui);
     if icon_button(ui, Icon::Shadows, Some("Shadows"), settings.shadows)
-        .on_hover_text("Cast shadows")
+        .on_hover_text("Light and shadow. Off: plain, flat colours (Shift+S)")
         .clicked()
     {
         settings.shadows = !settings.shadows;
+    }
+    if icon_button(ui, Icon::Grid, Some("Grid"), grid.shown)
+        .on_hover_text("Construction grid (Shift+G)")
+        .clicked()
+    {
+        grid.shown = !grid.shown;
     }
 }
 

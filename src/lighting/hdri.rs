@@ -55,7 +55,7 @@ pub enum HdriStatus {
 impl HdriStatus {
     pub fn summary(&self) -> String {
         match self {
-            Self::Procedural => "Procedural studio sky".to_owned(),
+            Self::Procedural => "Built-in studio sky".to_owned(),
             Self::Loaded {
                 path,
                 width,
@@ -68,7 +68,7 @@ impl HdriStatus {
                     .unwrap_or(path);
                 format!("{name} ({width}×{height} {format})")
             }
-            Self::Fallback { reason, .. } => format!("Fallback: {reason}"),
+            Self::Fallback { reason, .. } => format!("Using the built-in sky: {reason}"),
         }
     }
 
@@ -182,7 +182,7 @@ pub(crate) struct HdriRuntime {
 /// Loads an HDRI file from disk and converts it to a power-of-two `Rgba16Float` cubemap.
 pub fn load_hdri_cubemap(path: &Path) -> Result<LoadedHdri, HdriError> {
     if path.as_os_str().is_empty() {
-        return Err(HdriError::MissingFile("No HDRI path specified".into()));
+        return Err(HdriError::MissingFile("No sky picture chosen".into()));
     }
     let ext = path
         .extension()
@@ -684,7 +684,10 @@ pub(crate) fn f32_to_f16(value: f32) -> u16 {
 pub(crate) fn apply_hdri_environment(
     mut commands: Commands,
     mut hdri: ResMut<HdriEnvironment>,
-    view: Res<State<ViewMode>>,
+    (view, display): (
+        Res<State<ViewMode>>,
+        Option<Res<crate::rendering::DisplaySettings>>,
+    ),
     mut images: ResMut<Assets<Image>>,
     mut runtime: Local<HdriRuntime>,
     mut camera: Query<
@@ -692,6 +695,7 @@ pub(crate) fn apply_hdri_environment(
             Entity,
             Option<&mut EnvironmentMapLight>,
             Option<&mut Skybox>,
+            Option<&bevy::light::AtmosphereEnvironmentMapLight>,
         ),
         With<ViewportCamera>,
     >,
@@ -706,23 +710,28 @@ pub(crate) fn apply_hdri_environment(
         if runtime.pending_browse.is_none() {
             runtime.pending_browse = dialog::show(
                 dialog::Kind::Open,
-                "Choose an HDRI",
+                "Choose a sky picture",
                 dialog::SKIES,
                 Path::new(&hdri.path),
             );
         }
     }
 
-    let Ok((cam_entity, env_map_light, skybox)) = camera.single_mut() else {
+    let Ok((cam_entity, env_map_light, skybox, sky)) = camera.single_mut() else {
         return;
     };
 
-    let active = hdri.enabled && *view.get() == ViewMode::Perspective;
+    let lit = display.is_none_or(|d| d.shadows);
+    let active = hdri.enabled && lit && *view.get() == ViewMode::Perspective;
     if !active {
         if runtime.applied {
             commands
                 .entity(cam_entity)
                 .remove::<(Skybox, GeneratedEnvironmentMapLight, EnvironmentMapLight)>();
+            // The light of the drawn sky went with it: work it out again.
+            if let Some(sky) = sky {
+                commands.entity(cam_entity).insert(sky.clone());
+            }
             runtime.applied = false;
         }
         return;

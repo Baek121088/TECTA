@@ -264,7 +264,6 @@ fn levels_panel(
     objects: Query<history::SnapshotItem>,
     mut ids: ResMut<ObjectIds>,
     capture: Res<crate::look::Capture>,
-    mut glass: ResMut<crate::glass::GlassSurfaces>,
 ) -> Result {
     if !panel.open || capture.hiding() {
         return Ok(());
@@ -276,141 +275,132 @@ fn levels_panel(
         panel.confirm = false;
     }
     let egui_ctx = ctx.ctx_mut()?;
-    let mut open = !crate::workspace::chrome::take_evicted(egui_ctx, "Building levels");
     let mut duplicate = false;
     let mut delete = false;
-    let frame = crate::workspace::chrome::safe_window(egui_ctx, "Building levels", 334.0, true)
-        .frame(crate::workspace::chrome::glass_window_frame())
-        .open(&mut open)
-        .default_width(304.)
-        .show(egui_ctx, |ui| {
-            egui::ScrollArea::vertical()
-                .max_height(220.)
-                .show(ui, |ui| {
-                    for row in before.rows.iter().rev() {
-                        ui.horizontal(|ui| {
-                            if ui
-                                .selectable_label(
-                                    row.visible,
-                                    if row.visible { "On" } else { "Off" },
-                                )
-                                .on_hover_text("Toggle visibility")
-                                .clicked()
-                            {
-                                levels
-                                    .rows
-                                    .iter_mut()
-                                    .find(|r| r.id == row.id)
-                                    .unwrap()
-                                    .visible = !row.visible;
-                            }
-                            if ui
-                                .selectable_label(
-                                    row.id == old.id,
-                                    format!("{}    {:+.2} m", row.name, row.elevation),
-                                )
-                                .clicked()
-                            {
-                                levels.active = row.id;
-                                levels
-                                    .rows
-                                    .iter_mut()
-                                    .find(|r| r.id == row.id)
-                                    .unwrap()
-                                    .visible = true;
-                            }
-                        });
-                    }
-                });
-            let mut isolate = levels.isolate;
-            if ui.checkbox(&mut isolate, "Isolate active level").changed() {
-                levels.isolate = isolate;
-            }
-            ui.separator();
-            let panel = &mut *panel;
-            let draft = panel.draft.as_mut().unwrap();
-            // Applied when a field is left or its drag ends.
-            let mut apply = ui.text_edit_singleline(&mut draft.name).lost_focus();
-            for (label, value, min) in [
-                ("Elevation", &mut draft.elevation, -10000.),
-                ("Height", &mut draft.height, 0.05),
-            ] {
-                ui.horizontal(|ui| {
-                    ui.label(label);
-                    let field = ui.add(
-                        egui::DragValue::new(value)
-                            .range(min..=10000.)
-                            .speed(0.05)
-                            .suffix(" m"),
-                    );
-                    apply |= field.lost_focus() || field.drag_stopped();
-                });
-            }
-            let mut carry = !panel.keep_above;
-            ui.checkbox(&mut carry, "Move the floors above with it")
-                .on_hover_text("Off leaves the other floors where they are");
-            panel.keep_above = !carry;
-            if apply && !draft.name.trim().is_empty() && *draft != *old {
-                *levels.rows.iter_mut().find(|r| r.id == old.id).unwrap() = draft.clone();
-                if carry {
-                    levels.lift_above(&before, old.id);
-                }
-            }
-            ui.horizontal(|ui| {
-                for (label, copy) in [("+ Level", false), ("Duplicate", true)] {
-                    if ui.button(label).clicked() {
-                        duplicate = copy;
-                        let id = ids.next().0;
-                        let elevation = levels
-                            .rows
-                            .iter()
-                            .map(|r| r.elevation + r.height)
-                            .fold(f32::NEG_INFINITY, f32::max);
-                        let name = if copy {
-                            format!("{} copy", old.name)
-                        } else {
-                            format!("Level {}", levels.rows.len() + 1)
-                        };
-                        levels.rows.push(Level {
-                            id,
-                            name,
-                            elevation,
-                            height: old.height,
-                            visible: true,
-                        });
-                        levels.active = id;
-                    }
-                }
-                if ui
-                    .add_enabled(levels.rows.len() > 1, egui::Button::new("Delete"))
-                    .clicked()
-                {
-                    panel.confirm = true;
+    crate::workspace::docks::drawer(egui_ctx, "building_levels", true, |ui| {
+        egui::ScrollArea::vertical()
+            .max_height(220.)
+            .show(ui, |ui| {
+                for row in before.rows.iter().rev() {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .selectable_label(row.visible, if row.visible { "On" } else { "Off" })
+                            .on_hover_text("Toggle visibility")
+                            .clicked()
+                        {
+                            levels
+                                .rows
+                                .iter_mut()
+                                .find(|r| r.id == row.id)
+                                .unwrap()
+                                .visible = !row.visible;
+                        }
+                        if ui
+                            .selectable_label(
+                                row.id == old.id,
+                                format!("{}    {:+.2} m", row.name, row.elevation),
+                            )
+                            .clicked()
+                        {
+                            levels.active = row.id;
+                            levels
+                                .rows
+                                .iter_mut()
+                                .find(|r| r.id == row.id)
+                                .unwrap()
+                                .visible = true;
+                        }
+                    });
                 }
             });
-            if panel.confirm {
-                ui.label("Remove this level and its contents?");
-                ui.horizontal(|ui| {
-                    if ui.button("Remove level").clicked() {
-                        delete = true;
-                        levels.rows.retain(|r| r.id != old.id);
-                        levels.active = levels.rows[0].id;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        panel.confirm = false;
-                    }
-                });
+        let mut isolate = levels.isolate;
+        if crate::workspace::chrome::checkbox(ui, &mut isolate, "Show only this floor").changed() {
+            levels.isolate = isolate;
+        }
+        ui.separator();
+        let panel = &mut *panel;
+        let draft = panel.draft.as_mut().unwrap();
+        // Applied when a field is left or its drag ends.
+        let mut apply = false;
+        // Measured out here: a new grid does not know its width yet.
+        let field = [(ui.available_width() - 104.0).clamp(80.0, 240.0), 28.0];
+        crate::workspace::chrome::properties("level_fields").show(ui, |ui| {
+            ui.label("Name");
+            let name =
+                egui::TextEdit::singleline(&mut draft.name).margin(egui::Margin::symmetric(8, 5));
+            apply |= ui.add_sized(field, name).lost_focus();
+            ui.end_row();
+            for (label, value, min) in [
+                ("Height from ground", &mut draft.elevation, -10000.),
+                ("Height", &mut draft.height, 0.05),
+            ] {
+                ui.label(label);
+                let number = egui::DragValue::new(value)
+                    .range(min..=10000.)
+                    .speed(0.05)
+                    .fixed_decimals(2)
+                    .suffix(" m");
+                let response = ui.add_sized(field, number);
+                apply |= response.lost_focus() || response.drag_stopped();
+                ui.end_row();
             }
         });
-    if let Some(frame) = frame {
-        glass.push_logical(
-            frame.response.rect,
-            f32::from(crate::workspace::chrome::PANEL_RADIUS),
-            crate::glass::GlassKind::Sheet,
-            egui_ctx.pixels_per_point(),
-        );
-    }
-    panel.open = open;
+        let mut carry = !panel.keep_above;
+        crate::workspace::chrome::checkbox(ui, &mut carry, "Move the floors above with it")
+            .on_hover_text("Off leaves the other floors where they are");
+        panel.keep_above = !carry;
+        if apply && !draft.name.trim().is_empty() && *draft != *old {
+            *levels.rows.iter_mut().find(|r| r.id == old.id).unwrap() = draft.clone();
+            if carry {
+                levels.lift_above(&before, old.id);
+            }
+        }
+        ui.horizontal(|ui| {
+            for (label, copy) in [("+ Level", false), ("Duplicate", true)] {
+                if ui.button(label).clicked() {
+                    duplicate = copy;
+                    let id = ids.next().0;
+                    let elevation = levels
+                        .rows
+                        .iter()
+                        .map(|r| r.elevation + r.height)
+                        .fold(f32::NEG_INFINITY, f32::max);
+                    let name = if copy {
+                        format!("{} copy", old.name)
+                    } else {
+                        format!("Level {}", levels.rows.len() + 1)
+                    };
+                    levels.rows.push(Level {
+                        id,
+                        name,
+                        elevation,
+                        height: old.height,
+                        visible: true,
+                    });
+                    levels.active = id;
+                }
+            }
+            if ui
+                .add_enabled(levels.rows.len() > 1, egui::Button::new("Delete"))
+                .clicked()
+            {
+                panel.confirm = true;
+            }
+        });
+        if panel.confirm {
+            ui.label("Remove this level and its contents?");
+            ui.horizontal(|ui| {
+                if ui.button("Remove level").clicked() {
+                    delete = true;
+                    levels.rows.retain(|r| r.id != old.id);
+                    levels.active = levels.rows[0].id;
+                }
+                if ui.button("Cancel").clicked() {
+                    panel.confirm = false;
+                }
+            });
+        }
+    });
     if before == *levels {
         return Ok(());
     }
@@ -621,6 +611,7 @@ pub(crate) fn settle(
                 if duplicate {
                     obj.id = remap[&obj.id];
                     obj.parent = obj.parent.map(|id| remap[&id]);
+                    crate::copies::rebind(std::slice::from_mut(obj), &remap);
                     obj.name = Some(Name::new(format!(
                         "{} · {}",
                         obj.name.as_ref().map_or("Object", |n| n.as_str()),

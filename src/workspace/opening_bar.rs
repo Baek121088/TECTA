@@ -1,15 +1,15 @@
-//! The Opening tool's bar over the viewport: the head, sizes, the row,
+//! The Opening tool's options above the tools: the head, sizes, the row,
 //! orders, ring, ledge, louvres and niche of the picked opening (edited
 //! live) or of the next new one. The cursor's readout follows it.
 
 use bevy::prelude::*;
 use bevy_egui::EguiContexts;
-use bevy_egui::egui::{self, pos2, vec2};
+use bevy_egui::egui::{self, vec2};
 
-use super::chrome::{self, ACCENT_BRIGHT, MUTED, readout_pill, show_glass_area};
+use super::chrome::{self, ACCENT_BRIGHT, MUTED, readout_pill};
+use super::docks;
 use super::icons::Icon;
-use crate::camera::SafeViewport;
-use crate::glass::{GlassKind, GlassSurfaces};
+use crate::glass::GlassSurfaces;
 use crate::look::Capture;
 use crate::walls::openings::{Head, Opening};
 use crate::walls::{EditorTool, OpeningEdit, OpeningRequest};
@@ -47,35 +47,27 @@ pub(super) fn opening_bar(
     mut contexts: EguiContexts,
     tool: Res<EditorTool>,
     mut edit: ResMut<OpeningEdit>,
-    safe: Res<SafeViewport>,
     mut glass: ResMut<GlassSurfaces>,
     capture: Res<Capture>,
+    mut lock: ResMut<crate::walls::openings::SillLock>,
 ) -> Result {
     if *tool != EditorTool::Opening || capture.hiding() {
         return Ok(());
     }
-    let Some(viewport) = safe.0 else {
-        return Ok(());
-    };
     let ctx = contexts.ctx_mut()?;
     let picked = edit.picked.is_some();
     let note = edit.note.clone();
     let busy = edit.busy();
     let before = edit.template;
     let mut o: Opening = before;
+    if !picked && let Some(sill) = lock.0 {
+        o.sill = sill;
+    }
+    let sill = o.sill;
     let mut commit = false;
     let mut requests = Vec::new();
-    show_glass_area(
-        ctx,
-        &mut glass,
-        "opening_bar",
-        pos2(viewport.center().x, viewport.top()),
-        egui::Align2::CENTER_TOP,
-        egui::Margin::symmetric(10, 6),
-        GlassKind::Capsule,
-        |ui| {
-            ui.set_max_width((viewport.width() - 24.0).max(240.0));
-            ui.add_enabled_ui(!busy, |ui| {
+    docks::bar(ctx, &mut glass, "opening_bar", |ui| {
+        ui.add_enabled_ui(!busy, |ui| {
                 ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             ui.label(
@@ -117,6 +109,7 @@ pub(super) fn opening_bar(
                                 .add(metres(&mut o.sill, 0.0..=60.0, "Sill "))
                                 .on_hover_text("Bottom above the wall's base; 0 makes a door");
                             commit |= done(&r);
+                            chrome::padlock(ui, &mut lock, o.sill, false);
                             if o.head.has_rise() {
                                 let (lo, hi) = o.head.rise_range();
                                 let mut percent = o.rise * 100.0;
@@ -245,8 +238,11 @@ pub(super) fn opening_bar(
                             }
                         });
                     });
-        },
-    );
+    });
+    // A height that is typed for the next one is meant to be kept.
+    if o.sill != sill && (!picked || lock.0.is_some()) {
+        lock.0 = Some(o.sill);
+    }
     if o != before {
         edit.requests.push(OpeningRequest::Set(o));
     }

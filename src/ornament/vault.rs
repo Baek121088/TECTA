@@ -3,27 +3,27 @@
 
 use bevy::prelude::*;
 use std::collections::{HashMap, HashSet};
-use std::f32::consts::FRAC_PI_2;
+use std::f32::consts::{FRAC_PI_2, PI};
 
+use super::kit::{Kit, v};
 use super::shape::{arch, arch_in, band, slab};
 use super::{Kind, Piece, part};
 use crate::solid::{Solid, newell};
-use crate::walls::railing::sweep;
 
 part! {
     /// The origin is the middle of the vault at the height its arches
     /// spring from; the bays follow one another along Z.
     RibVault {
-        width: f32 = 6.0, Kind::Metres, 0.5..=40.0, "W", "Width between the walls";
-        bay: f32 = 5.0, Kind::Metres, 0.5..=40.0, "Bay", "Length of one bay along the building";
+        width: f32 = 4.0, Kind::Metres, 0.5..=40.0, "W", "Width between the walls";
+        bay: f32 = 3.4, Kind::Metres, 0.5..=40.0, "Bay", "Length of one bay along the building";
         bays: u32 = 1, Kind::Count, 1..=24, "Bays", "Bays in a row, sharing their ribs";
         six: bool = false, Kind::Switch, 0.0..=1.0, "Six parts", "A rib across the middle of every bay, as over the nave of Notre-Dame; off: four parts";
-        crown: f32 = 4.2, Kind::Metres, 0.2..=40.0, "Crown", "Height of the boss above the springing";
-        cross: f32 = 4.0, Kind::Metres, 0.2..=40.0, "Cross", "Height of the arches across the vault";
-        side: f32 = 3.8, Kind::Metres, 0.2..=40.0, "Side", "Height of the arches along the walls";
-        web: f32 = 0.2, Kind::Metres, 0.03..=1.5, "Web", "Thickness of the vault between the ribs";
-        rib: f32 = 0.3, Kind::Metres, 0.03..=2.0, "Rib W", "Width of a rib";
-        drop: f32 = 0.35, Kind::Metres, 0.03..=2.0, "Rib D", "How far a rib hangs below the vault";
+        crown: f32 = 2.9, Kind::Metres, 0.2..=40.0, "Crown", "Height of the boss above the springing";
+        cross: f32 = 2.7, Kind::Metres, 0.2..=40.0, "Cross", "Height of the arches across the vault";
+        side: f32 = 2.6, Kind::Metres, 0.2..=40.0, "Side", "Height of the arches along the walls";
+        web: f32 = 0.14, Kind::Metres, 0.03..=1.5, "Web", "Thickness of the vault between the ribs";
+        rib: f32 = 0.2, Kind::Metres, 0.03..=2.0, "Rib W", "Width of a rib";
+        drop: f32 = 0.22, Kind::Metres, 0.03..=2.0, "Rib D", "How far a rib hangs below the vault";
         ends: bool = true, Kind::Switch, 0.0..=1.0, "End ribs", "Ribs across both ends; off where another vault carries on";
         walls: bool = true, Kind::Switch, 0.0..=1.0, "Wall ribs", "Ribs along both walls";
         bosses: bool = true, Kind::Switch, 0.0..=1.0, "Bosses", "A carved stone where the ribs cross";
@@ -124,7 +124,7 @@ impl RibVault {
                 out.push(self.rib(c - half, c + half, crown, 1.0, None, 18));
             }
             if self.bosses {
-                out.push(self.boss(c, crown));
+                out.extend(self.boss(c, crown));
             }
         }
         for b in 0..=bays {
@@ -146,7 +146,7 @@ impl RibVault {
             let parts = if self.six { 2 } else { 1 };
             for i in 0..=bays * parts {
                 for sx in [-1.0, 1.0] {
-                    out.push(self.corbel(
+                    out.extend(self.corbel(
                         sx,
                         start + i as f32 * self.bay / parts as f32,
                         self.bay / parts as f32,
@@ -197,13 +197,16 @@ impl RibVault {
         let d = self.hang(a) * scale.min(1.1);
         let up = self.web * 0.5;
         // A roll between two hollows.
-        let mut section = vec![
-            Vec2::new(up, w),
-            Vec2::new(-d * 0.45, w),
-            Vec2::new(-d * 0.6, w * 0.55),
-            Vec2::new(-d * 0.85, w * 0.55),
-            Vec2::new(-d, w * 0.25),
-        ];
+        let r = (w * 0.46).min(d * 0.26);
+        let mut section = vec![v(up, w), v(-d * 0.3, w)];
+        section.extend([0.25f32, 0.6, 1.0].map(|t| {
+            let (sin, cos) = (FRAC_PI_2 * t).sin_cos();
+            v(-d * (0.34 + 0.22 * sin), w - (w - r) * (1.0 - cos) * 0.96)
+        }));
+        section.extend([100.0f32, 65.0, 38.0, 13.0].map(|a| {
+            let (sin, cos) = a.to_radians().sin_cos();
+            v(-d + r - r * cos, r * sin)
+        }));
         match half {
             None => {
                 let other: Vec<Vec2> = section.iter().rev().map(|p| Vec2::new(p.x, -p.y)).collect();
@@ -237,48 +240,107 @@ impl RibVault {
         ))
     }
 
-    fn boss(&self, c: Vec2, crown: f32) -> Piece {
+    /// A moulded disc with a flower of leaves and a bud hanging under it.
+    fn boss(&self, c: Vec2, crown: f32) -> Vec<Piece> {
         // Clear of the next bay's boss.
-        let r = (self.rib * 0.95).min(self.bay * 0.45);
+        let r = (self.rib * 1.1).min(self.bay.min(self.width) * 0.45);
         let d = self.hang(self.width.min(self.bay) * 0.5) * 1.1;
-        let ring = |r: f32, y: f32| -> Vec<Vec3> {
-            (0..16)
+        let mut kit = Kit::default();
+        let line = [
+            (0.5, -1.16),
+            (0.8, -1.14),
+            (0.93, -1.08),
+            (0.98, -1.0),
+            (0.93, -0.92),
+            (0.86, -0.88),
+            (0.9, -0.84),
+            (1.0, -0.8),
+            (1.0, -0.6),
+        ];
+        let mut line = line.map(|(a, y)| v(a * r, crown + y * d)).to_vec();
+        line.push(v(r, crown + self.web * 0.5));
+        kit.lathe(c.x, c.y, &line, 24);
+        let under = crown - d * 1.16;
+        let drop = (d * 0.3).min(r * 0.4);
+        for k in 0..8 {
+            let q = Vec2::from_angle(FRAC_PI_2 * (k as f32 + 0.5) / 2.0);
+            let low = under - (k % 2) as f32 * 0.0008;
+            let spine: Vec<Vec3> = (0..=8)
                 .map(|i| {
-                    let q = c + Vec2::from_angle(FRAC_PI_2 * i as f32 / 4.0) * r;
-                    Vec3::new(q.x, y, q.y)
+                    let t = i as f32 / 8.0;
+                    let p = c + q * r * (0.14 + 0.78 * t);
+                    let y = low - drop * (0.2 + 0.7 * (PI * (0.12 + 0.8 * t)).sin());
+                    Vec3::new(p.x, y, p.y)
                 })
-                .collect()
-        };
-        Piece::stone(sweep(
-            &[
-                ring(r * 0.35, crown - d * 1.35),
-                ring(r * 0.85, crown - d * 1.2),
-                ring(r, crown - d * 0.9),
-                ring(r, crown + self.web * 0.5),
-            ],
-            false,
-        ))
+                .collect();
+            let side = Vec3::new(q.x, 0.0, q.y).cross(Vec3::Y);
+            kit.leaf(&spine, side, r * 0.46, 2);
+        }
+        kit.lump(
+            Vec3::new(c.x, under - drop * 0.7, c.y),
+            Vec3::new(r * 0.24, drop * 0.8, r * 0.24),
+        );
+        kit.done(0.0)
     }
 
-    /// A block under a springing, its back flush with the wall's face.
-    fn corbel(&self, side: f32, z: f32, spacing: f32) -> Piece {
+    /// A leaf capital under a springing, its back flush with the wall's face.
+    fn corbel(&self, side: f32, z: f32, spacing: f32) -> Vec<Piece> {
         // Short of the other side's corbel, which has the same sides.
         let out = (self.hang(self.width.min(self.bay) * 0.5) * 1.5 + self.rib * 0.5)
             .min(self.width * 0.45);
         // Narrower than the gap to the next, or the two would overlap.
-        let (w, tall) = ((self.rib * 0.9).min(spacing * 0.45), out * 1.6);
+        let (w, tall) = ((self.rib * 0.95).min(spacing * 0.45), out * 1.6);
         let x = |reach: f32| side * (self.width * 0.5 - reach);
-        // Seen along the building: an abacus over a bell.
-        let outline = [
-            Vec2::new(x(0.0), 0.0),
-            Vec2::new(x(out), 0.0),
-            Vec2::new(x(out), -tall * 0.2),
-            Vec2::new(x(out * 0.8), -tall * 0.3),
-            Vec2::new(x(out * 0.5), -tall * 0.62),
-            Vec2::new(x(out * 0.2), -tall),
-            Vec2::new(x(0.0), -tall),
-        ];
-        Piece::stone(slab(&outline, -w, w, |p, t| Vec3::new(p.x, p.y, z + t)))
+        let place = |p: Vec2, t: f32| Vec3::new(p.x, p.y, z + t);
+        let abacus = [
+            (0.0, 0.0),
+            (1.0, 0.0),
+            (1.0, -0.07),
+            (0.97, -0.085),
+            (0.93, -0.11),
+            (0.86, -0.13),
+            (0.86, -0.155),
+            (0.0, -0.155),
+        ]
+        .map(|(a, y)| v(x(a * out), y * tall));
+        let bell = |t: f32| {
+            let (sin, cos) = (FRAC_PI_2 * t).sin_cos();
+            v(
+                0.16 + 0.64 * (1.0 - sin).powf(0.8),
+                -0.15 - 0.72 * (1.0 - cos * 0.6 - 0.4 * (1.0 - t)),
+            )
+        };
+        // Its back lies a little deeper than the slab's over it.
+        let mut block = vec![v(x(-0.0025), -0.15 * tall)];
+        block.extend((0..=8).map(|i| {
+            let p = bell(i as f32 / 8.0);
+            v(x(p.x * out), p.y * tall)
+        }));
+        block.extend([
+            v(x(out * 0.24), -0.9 * tall),
+            v(x(out * 0.24), -0.94 * tall),
+            v(x(out * 0.1), -tall),
+            v(x(-0.0025), -tall),
+        ]);
+        let mut kit = Kit::default();
+        kit.add(slab(&abacus, -w, w, place));
+        kit.add(slab(&block, -w * 0.72, w * 0.72, place));
+        // Three leaves up the bell, curling out under the abacus.
+        for k in [-1.0f32, 0.0, 1.0] {
+            let spine: Vec<Vec3> = (0..=10)
+                .map(|i| {
+                    let t = i as f32 / 10.0;
+                    let p = bell(1.0 - t);
+                    let curl = 0.05 + 0.13 * t.powi(3);
+                    let y = p.y - 0.1 * t.powi(4);
+                    Vec3::new(x((p.x + curl) * out), y * tall, z + k * w * 0.48)
+                })
+                .collect();
+            let wide = w * if k == 0.0 { 0.66 } else { 0.5 };
+            // Its rib looks away from the wall.
+            kit.leaf(&spine, Vec3::Z * side, wide, 3);
+        }
+        kit.done(0.0)
     }
 }
 

@@ -27,6 +27,9 @@ pub(crate) enum Icon {
     World,
     Local,
     Shadows,
+    Grid,
+    Locked,
+    Unlocked,
     Random,
     Material,
     Shuffle,
@@ -44,7 +47,9 @@ pub(crate) enum Icon {
     Focus,
     ChevronUp,
     ChevronDown,
+    ChevronRight,
     Plus,
+    Close,
     Eye,
     EyeOff,
     Dormer,
@@ -67,11 +72,12 @@ pub(crate) enum Icon {
     Bevel,
     LoopCut,
     Fence,
+    Vertices,
     Help,
 }
 
 impl Icon {
-    const ALL: [Icon; 59] = [
+    const ALL: [Icon; 65] = [
         Self::Select,
         Self::Wall,
         Self::Edge,
@@ -90,6 +96,9 @@ impl Icon {
         Self::World,
         Self::Local,
         Self::Shadows,
+        Self::Grid,
+        Self::Locked,
+        Self::Unlocked,
         Self::Random,
         Self::Material,
         Self::Shuffle,
@@ -107,7 +116,9 @@ impl Icon {
         Self::Focus,
         Self::ChevronUp,
         Self::ChevronDown,
+        Self::ChevronRight,
         Self::Plus,
+        Self::Close,
         Self::Eye,
         Self::EyeOff,
         Self::Dormer,
@@ -130,6 +141,7 @@ impl Icon {
         Self::Bevel,
         Self::LoopCut,
         Self::Fence,
+        Self::Vertices,
         Self::Help,
     ];
 
@@ -164,6 +176,9 @@ impl Icon {
             Self::Random => glyphs::RANDOM,
             Self::Material => glyphs::MATERIAL,
             Self::Shadows => glyphs::SHADOWS,
+            Self::Grid => glyphs::GRID,
+            Self::Locked => glyphs::LOCKED,
+            Self::Unlocked => glyphs::UNLOCKED,
             Self::Shuffle => glyphs::SHUFFLE,
             Self::View => glyphs::VIEW,
             Self::Object => glyphs::OBJECT,
@@ -178,7 +193,9 @@ impl Icon {
             Self::Focus => glyphs::FOCUS,
             Self::ChevronUp => glyphs::CHEVRON_UP,
             Self::ChevronDown => glyphs::CHEVRON_DOWN,
+            Self::ChevronRight => glyphs::CHEVRON_RIGHT,
             Self::Plus => glyphs::PLUS,
+            Self::Close => glyphs::CLOSE,
             Self::Eye => glyphs::EYE,
             Self::EyeOff => glyphs::EYE_OFF,
             Self::Dormer => glyphs::DORMER,
@@ -201,6 +218,7 @@ impl Icon {
             Self::Bevel => glyphs::BEVEL,
             Self::LoopCut => glyphs::LOOP_CUT,
             Self::Fence => glyphs::FENCE,
+            Self::Vertices => glyphs::VERTICES,
             Self::Help => glyphs::HELP,
         }
     }
@@ -209,8 +227,6 @@ impl Icon {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum FillStyle {
     None,
-    /// Soft translucent frosted glass interior fill.
-    Glass,
     /// Crisp opaque accent fill (dots, center cores).
     Solid,
 }
@@ -229,10 +245,13 @@ impl Default for Style {
             fill: FillStyle::None,
             stroke: true,
             opacity: 1.0,
-            stroke_width: 2.0,
+            stroke_width: STROKE,
         }
     }
 }
+
+/// Line width on the 24-point grid.
+const STROKE: f32 = 1.75;
 
 #[derive(Debug, PartialEq)]
 enum Mark {
@@ -290,7 +309,7 @@ pub(crate) fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Colo
     let at = |p: Vec2| -> Pos2 { rect.center() + (p - glyph.centre) * unit };
     let glyph_marks = &glyph.marks;
 
-    // Pass 1: Soft translucent glass & solid fills beneath all strokes.
+    // Pass 1: solid fills beneath all strokes.
     for mark in glyph_marks {
         match mark {
             Mark::Line {
@@ -299,7 +318,6 @@ pub(crate) fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Colo
                 style,
             } if style.fill != FillStyle::None && points.len() >= 3 => {
                 let fill_alpha = match style.fill {
-                    FillStyle::Glass => 0.26 * style.opacity,
                     FillStyle::Solid => 0.96 * style.opacity,
                     FillStyle::None => 0.0,
                 };
@@ -313,7 +331,6 @@ pub(crate) fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Colo
                 style,
             } if style.fill != FillStyle::None => {
                 let fill_alpha = match style.fill {
-                    FillStyle::Glass => 0.26 * style.opacity,
                     FillStyle::Solid => 0.96 * style.opacity,
                     FillStyle::None => 0.0,
                 };
@@ -469,7 +486,6 @@ fn parse_style(attributes: &str) -> Style {
     let mut style = Style::default();
     if let Some(fill) = attribute(attributes, "fill") {
         style.fill = match fill.trim() {
-            "glass" => FillStyle::Glass,
             "solid" => FillStyle::Solid,
             _ => FillStyle::None,
         };
@@ -485,7 +501,7 @@ fn parse_style(attributes: &str) -> Style {
     if let Some(sw) =
         attribute(attributes, "stroke-width").and_then(|v| v.trim().parse::<f32>().ok())
     {
-        style.stroke_width = sw.clamp(0.8, 3.5);
+        style.stroke_width = sw.clamp(0.8, 4.5);
     }
     style
 }
@@ -493,6 +509,7 @@ fn parse_style(attributes: &str) -> Style {
 /// Parses the elements of an SVG body into hierarchical marks.
 fn parse(svg: &str) -> Vec<Mark> {
     let mut marks = Vec::new();
+    let mut grid = 24.0;
     for element in svg.split('<') {
         let element = element.trim().trim_end_matches('>').trim_end_matches('/');
         let (tag, attributes) = element.split_once(' ').unwrap_or((element, ""));
@@ -500,6 +517,11 @@ fn parse(svg: &str) -> Vec<Mark> {
             |name: &str| attribute(attributes, name).and_then(|v| v.trim().parse::<f32>().ok());
         let style = parse_style(attributes);
         match tag {
+            "svg" => {
+                grid = attribute(attributes, "viewBox")
+                    .and_then(|v| v.split_whitespace().last()?.parse().ok())
+                    .unwrap_or(grid);
+            }
             "path" => {
                 if let Some(d) = attribute(attributes, "d") {
                     path(d, style, &mut marks);
@@ -575,6 +597,30 @@ fn parse(svg: &str) -> Vec<Mark> {
                 }
             }
             _ => {}
+        }
+    }
+    // Everything ends up on the 24-point grid; plain strokes keep their width.
+    let scale = 24.0 / grid;
+    if scale != 1.0 {
+        for mark in &mut marks {
+            let style = match mark {
+                Mark::Line { points, style, .. } => {
+                    points.iter_mut().for_each(|p| *p *= scale);
+                    style
+                }
+                Mark::Circle {
+                    centre,
+                    radius,
+                    style,
+                } => {
+                    *centre *= scale;
+                    *radius *= scale;
+                    style
+                }
+            };
+            if style.stroke_width != STROKE {
+                style.stroke_width *= scale;
+            }
         }
     }
     marks

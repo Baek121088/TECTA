@@ -149,7 +149,7 @@ record!(crate::walls::fixtures::WallFixture {
     swing,
     imported,
     anchor
-});
+} skip {design});
 
 cases!(crate::walls::railing::RailStyle {
     None,
@@ -315,6 +315,8 @@ impl Data for crate::mass::Mass {
             stair: Data::get(input)?,
             // In a section of its own: see `ornaments` in document.rs.
             ornament: None,
+            // Also apart: see `StoredShape` there.
+            ..Default::default()
         };
         Ok(match mass.stair {
             Some(stair) => stair.restore(mass),
@@ -366,7 +368,7 @@ cases!(crate::materials::AlphaSetting {
     Mask,
     Blend
 });
-record!(crate::materials::MaterialSlots { primary, secondary });
+record!(crate::materials::MaterialSlots { primary, secondary } skip { faces });
 record!(crate::materials::PbrMaterial {
     id,
     name,
@@ -540,6 +542,6 @@ cases!(crate::modules::RepetitionKind {
 });
 cases!(crate::modules::MirrorAxis { X, Z });
 
-cases!(crate::mass::panels::PanelEdit {Inset(face,amount),Push(face,amount),Extrude(face,amount),Cut(a,b,cuts)});
+cases!(crate::mass::panels::PanelEdit {Inset(face,amount),Push(face,amount),Extrude(face,amount),Cut(a,b,cuts),Together(faces,ends,amount)});
 cases!(crate::cameras::CameraAspect {Free,Wide16x9,Scope239,Cinema185,Classic4x3,Square1x1,Portrait4x5,Sensor,Custom(ratio)});
 record!(crate::lighting::HdriEnvironment {enabled,path,rotation_deg,intensity,sky_visible} skip {status,reload_requested,browse_requested});

@@ -20,7 +20,7 @@ stays editable; meshes are generated from it.
 
 ![The material library](docs/images/materials.png)
 
-This is an early demo, version 0.0.1: expect rough edges and keep copies of
+This is an early demo, version 0.0.2: expect rough edges and keep copies of
 your work. The interface is in English. Windows 10 or 11, 64-bit, with a GPU that supports
 DirectX 12 or Vulkan.
 
@@ -28,11 +28,14 @@ DirectX 12 or Vulkan.
 
 Get it from [Releases](https://github.com/Baek121088/TECTA/releases):
 
-- **`tecta-0.0.1-setup.exe`** installs TECTA for you alone, without administrator
+- **`tecta-0.0.2-setup.exe`** installs TECTA for you alone, without administrator
   rights, adds it to the Start menu and opens `.tecta` files with it. Remove it in
   Windows **Settings › Apps**; your projects stay.
-- **`tecta-0.0.1-windows-x64.zip`** needs no installation: unzip it and start
+- **`tecta-0.0.2-windows-x64.zip`** needs no installation: unzip it and start
   `tecta.exe`.
+
+When a newer version is out, TECTA offers it at the next start and updates itself
+if you agree. Version 0.0.1 could not do this yet: get 0.0.2 by hand once.
 
 The program is not code-signed, so Windows may ask before it starts; see
 [SECURITY.md](SECURITY.md).
@@ -75,7 +78,7 @@ this README, the license, the guides, `THIRD-PARTY-LICENSES` and `BUILD-INFO.txt
 (commit, toolchain and SHA-256 hashes). A rebuild from the same commit,
 toolchain and `Cargo.lock` uses identical dependencies.
 
-Pushing a tag such as `v0.0.1` that matches the version in `Cargo.toml` makes
+Pushing a tag such as `v0.0.2` that matches the version in `Cargo.toml` makes
 GitHub test, build and publish the release (`.github/workflows/release.yml`).
 
 ## License

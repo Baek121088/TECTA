@@ -1,40 +1,20 @@
-//! The ornament row at the foot of the viewport, in the Mass tool: the picked
-//! part's settings (edited live, one undo step per change) or, while the
-//! Ornament shape is chosen, the kind and settings of the next one drawn. The
-//! fields come from the part's own table of settings.
+//! The Ornament panel: the settings of the selected ornament, with the
+//! Select tool or picked with the Mass tool. Edits are live, one undo step
+//! per change. The fields come from the part's own table of settings.
 
 use bevy::prelude::*;
 use bevy_egui::EguiContexts;
-use bevy_egui::egui::{self, pos2};
+use bevy_egui::egui;
 
-use super::chrome::{MUTED, show_glass_area};
-use crate::camera::SafeViewport;
-use crate::glass::{GlassKind, GlassSurfaces};
+use super::chrome::MUTED;
+use super::docks;
+use crate::glass::GlassSurfaces;
+use crate::levels::Levels;
 use crate::look::Capture;
-use crate::mass::{Mass, MassDefaults, MassEdit, MassShape, Target};
+use crate::mass::{Mass, MassEdit, Target};
 use crate::ornament::{Kind, Ornament, OrnamentEdit, OrnamentKind, OrnamentRequest, Param};
+use crate::selection::Selected;
 use crate::walls::EditorTool;
-
-/// Height over the floor at which a new part of this kind is useful.
-pub(crate) fn lift(kind: OrnamentKind) -> f32 {
-    match kind {
-        OrnamentKind::Vault => 4.0,
-        OrnamentKind::Window => 1.0,
-        OrnamentKind::Spire | OrnamentKind::Buttress => 0.0,
-        OrnamentKind::Balcony => 3.5,
-        OrnamentKind::FrenchWindow => 3.5,
-        OrnamentKind::Dormer => 10.0,
-        OrnamentKind::Dome => 10.0,
-        OrnamentKind::Cornice => 3.0,
-        OrnamentKind::Console => 2.5,
-        OrnamentKind::Garland => 2.5,
-        OrnamentKind::ShopArch => 0.0,
-        OrnamentKind::Awning => 2.5,
-        OrnamentKind::SignBand => 3.0,
-        OrnamentKind::Chimney => 10.0,
-        OrnamentKind::Clock => 8.0,
-    }
-}
 
 /// Settings that do nothing for this kind of window are left out.
 fn shown(part: &Ornament, key: &str) -> bool {
@@ -50,14 +30,15 @@ fn shown(part: &Ornament, key: &str) -> bool {
     }
 }
 
-/// One field; whether its value is final (not still being dragged).
-fn field(ui: &mut egui::Ui, param: &Param, value: &mut f32) -> bool {
+/// The control of one setting; whether its value is final (not still being
+/// dragged).
+fn control(ui: &mut egui::Ui, param: &Param, value: &mut f32, prefix: &str) -> bool {
     let range = param.min..=param.max;
-    let prefix = format!("{} ", param.label);
     let drag = match param.kind {
         Kind::Switch => {
             let mut on = *value >= 0.5;
-            let r = ui.checkbox(&mut on, param.label).on_hover_text(param.hint);
+            let r = crate::workspace::chrome::checkbox(ui, &mut on, prefix.trim())
+                .on_hover_text(param.hint);
             *value = f32::from(u8::from(on));
             return r.changed();
         }
@@ -88,114 +69,170 @@ fn field(ui: &mut egui::Ui, param: &Param, value: &mut f32) -> bool {
         Kind::Ratio => egui::DragValue::new(value).speed(0.005).max_decimals(3),
         Kind::Count => egui::DragValue::new(value).speed(0.1).max_decimals(0),
     };
-    let r = ui
-        .add(drag.range(range).prefix(prefix))
-        .on_hover_text(param.hint);
+    let drag = drag.range(range).prefix(prefix);
+    // Under its name in a row of its own, or as one of many in the bar.
+    let r = if prefix.is_empty() {
+        ui.add_sized(super::chrome::field(ui), drag)
+    } else {
+        ui.add(drag)
+    }
+    .on_hover_text(param.hint);
+    settled(&r)
+}
+
+/// Whether a number that was dragged or typed is final.
+fn settled(r: &egui::Response) -> bool {
     r.drag_stopped() || r.lost_focus() || (r.changed() && !r.dragged() && !r.has_focus())
+}
+
+/// One setting with its name in front of its value.
+pub(crate) fn field(ui: &mut egui::Ui, param: &Param, value: &mut f32) -> bool {
+    control(ui, param, value, &format!("{} ", param.label))
+}
+
+/// What a setting is called in a row of its own.
+fn name(param: &Param) -> &'static str {
+    match (param.label, param.key) {
+        ("W", "width") => "Width",
+        ("H", "height") => "Height",
+        ("D", "depth") => "Depth",
+        ("", "colour") => "Colours",
+        ("", "kind") => "Kind",
+        ("", "pediment") => "Pediment",
+        ("", "style") => "Style",
+        ("", _) => "Type",
+        (label, _) => label,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ornament_bar(
     mut contexts: EguiContexts,
     tool: Res<EditorTool>,
-    mut defaults: ResMut<MassDefaults>,
     mass_edit: Res<MassEdit>,
-    masses: Query<&Mass>,
+    masses: Query<(Entity, &Mass, &Transform, Option<&ChildOf>)>,
+    selected: Query<(Entity, &Selected)>,
+    levels: Res<Levels>,
     mut edit: ResMut<OrnamentEdit>,
-    safe: Res<SafeViewport>,
     mut glass: ResMut<GlassSurfaces>,
     capture: Res<Capture>,
 ) -> Result {
-    if *tool != EditorTool::Mass || capture.hiding() {
+    if capture.hiding() {
         return Ok(());
     }
-    let mass = match mass_edit.picked {
-        Some(Target::Mass(face)) => masses.get(face.entity).ok().map(|m| (face.entity, m)),
+    let entity = match *tool {
+        EditorTool::Mass => match mass_edit.picked {
+            Some(Target::Mass(face)) => Some(face.entity),
+            _ => None,
+        },
+        EditorTool::Select => selected.iter().max_by_key(|(_, s)| s.0).map(|(e, _)| e),
         _ => None,
     };
-    let picked = mass.and_then(|(e, m)| m.ornament.map(|g| (e, g)));
-    let drawing = defaults.shape == MassShape::Ornament
-        && !defaults.inspect
-        // A picked stair shows its own bar in this place.
-        && mass.is_none_or(|(_, m)| m.stair.is_none());
-    if picked.is_none() && !drawing {
+    let Some((entity, mass, at, parent)) = entity.and_then(|e| masses.get(e).ok()) else {
         return Ok(());
-    }
-    let Some(viewport) = safe.0 else {
+    };
+    let Some(before) = mass.ornament else {
         return Ok(());
     };
     let ctx = contexts.ctx_mut()?;
     let busy = mass_edit.busy();
-    let before = picked.map_or(defaults.ornament, |p| p.1);
-    let mut part = before;
-    let mut new_lift = defaults.lift;
+    let floor = levels
+        .rows
+        .iter()
+        .find(|l| l.id == mass.level)
+        .map_or(0.0, |l| l.elevation);
+    let (mut part, mut place) = (before, *at);
     let mut commit = false;
-    show_glass_area(
-        ctx,
-        &mut glass,
-        "ornament_bar",
-        pos2(viewport.center().x, viewport.bottom()),
-        egui::Align2::CENTER_BOTTOM,
-        egui::Margin::symmetric(10, 6),
-        GlassKind::Capsule,
-        |ui| {
-            ui.set_max_width((viewport.width() - 24.0).max(220.0));
-            ui.add_enabled_ui(!busy, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if picked.is_some() {
-                        ui.label(egui::RichText::new(part.kind().label()).color(MUTED));
-                    } else {
-                        for kind in OrnamentKind::ALL {
-                            if ui
-                                .selectable_label(part.kind() == kind, kind.label())
-                                .clicked()
-                                && part.kind() != kind
-                            {
-                                part = kind.part();
-                                new_lift = lift(kind);
-                            }
-                        }
-                        ui.separator();
-                        ui.add(
-                            egui::DragValue::new(&mut new_lift)
-                                .range(-100.0..=200.0)
+    docks::settings(ctx, &mut glass, "Ornament", 280.0, |ui| {
+        ui.add_enabled_ui(!busy, |ui| {
+            ui.horizontal(|ui| {
+                ui.strong(part.kind().label());
+                if part != part.kind().part()
+                    && ui
+                        .small_button("Reset")
+                        .on_hover_text("The settings it came with")
+                        .clicked()
+                {
+                    let radius = numbers_of(&part, "radius");
+                    part = part.kind().part();
+                    if let Some(radius) = radius {
+                        part.set("radius", radius);
+                    }
+                    commit = true;
+                }
+            });
+            super::chrome::properties("ornament_fields").show(ui, |ui| {
+                // What hangs on something else moves with it.
+                if parent.is_none() {
+                    let mut up = place.translation.y - floor;
+                    ui.label("From floor");
+                    let r = ui
+                        .add_sized(
+                            super::chrome::field(ui),
+                            egui::DragValue::new(&mut up)
+                                .range(-100.0..=500.0)
                                 .speed(0.02)
                                 .max_decimals(3)
-                                .prefix("From floor ")
                                 .suffix(" m"),
                         )
-                        .on_hover_text(
-                            "Height over the floor of the part's origin: a sill, a foot or a vault's springing",
-                        );
+                        .on_hover_text("Height of its foot over the floor it belongs to");
+                    commit |= settled(&r);
+                    if r.changed() {
+                        place.translation.y = up + floor;
                     }
-                    let mut numbers = part.numbers();
-                    for (param, value) in part.kind().params().iter().zip(&mut numbers) {
-                        if shown(&part, param.key) {
-                            commit |= field(ui, param, value);
-                        }
+                    ui.end_row();
+                }
+                let mut size = place.scale.x * 100.0;
+                ui.label("Size");
+                let r = ui
+                    .add_sized(
+                        super::chrome::field(ui),
+                        egui::DragValue::new(&mut size)
+                            .range(5.0..=1000.0)
+                            .speed(0.5)
+                            .max_decimals(1)
+                            .suffix(" %"),
+                    )
+                    .on_hover_text("All of it larger or smaller");
+                commit |= settled(&r);
+                if r.changed() {
+                    place.scale *= size * 0.01 / place.scale.x.max(1e-4);
+                }
+                ui.end_row();
+                let mut numbers = part.numbers();
+                for (param, value) in part.kind().params().iter().zip(&mut numbers) {
+                    // The wall it is on gives its curve.
+                    if !shown(&part, param.key) || param.key == "radius" {
+                        continue;
                     }
-                    part = Ornament::from_numbers(part.kind(), &numbers);
-                    if picked.is_some() {
-                        ui.label(
-                            egui::RichText::new("Face edits make it a free mass; undo restores these")
-                                .small()
-                                .color(MUTED),
-                        );
-                    }
-                });
+                    ui.label(name(param)).on_hover_text(param.hint);
+                    commit |= control(ui, param, value, "");
+                    ui.end_row();
+                }
+                part = Ornament::from_numbers(part.kind(), &numbers);
             });
-        },
-    );
-    if let Some((entity, _)) = picked {
-        if part != before {
-            edit.requests.push(OrnamentRequest::Set(entity, part));
-        }
-        if commit {
-            edit.requests.push(OrnamentRequest::Commit);
-        }
-    } else if part != before || new_lift != defaults.lift {
-        defaults.ornament = part;
-        defaults.lift = new_lift;
+            let hint = if *tool == EditorTool::Mass {
+                "Editing a face makes it a plain shape; undo restores these."
+            } else {
+                "Drag it to move it. Ctrl moves freely."
+            };
+            ui.label(egui::RichText::new(hint).small().color(MUTED));
+        });
+    });
+    if part != before {
+        edit.requests.push(OrnamentRequest::Set(entity, part));
+    }
+    if place != *at {
+        edit.requests.push(OrnamentRequest::Place(entity, place));
+    }
+    if commit {
+        edit.requests.push(OrnamentRequest::Commit);
     }
     Ok(())
+}
+
+fn numbers_of(part: &Ornament, key: &str) -> Option<f32> {
+    let kind: OrnamentKind = part.kind();
+    let i = kind.params().iter().position(|p| p.key == key)?;
+    part.numbers().get(i).copied()
 }

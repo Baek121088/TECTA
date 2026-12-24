@@ -122,103 +122,87 @@ fn panel(
     levels: Res<Levels>,
     rooms: Res<Rooms>,
     capture: Res<crate::look::Capture>,
-    mut glass: ResMut<crate::glass::GlassSurfaces>,
     selection: Query<&ObjectId, (With<Selected>, Or<(With<Wall>, With<Surface>)>)>,
 ) -> Result {
     if !view.open || capture.hiding() {
         return Ok(());
     }
     let egui_ctx = ctx.ctx_mut()?;
-    let mut open = !crate::workspace::chrome::take_evicted(egui_ctx, "Building view");
     let view = view.bypass_change_detection();
     let mut changed = false;
-    let frame = crate::workspace::chrome::safe_window(egui_ctx, "Building view", 322.0, true)
-        .frame(crate::workspace::chrome::glass_window_frame())
-        .open(&mut open)
-        .default_width(292.)
-        .show(egui_ctx, |ui| {
-            for (mode, label) in [
-                (Mode::Full, "Full Building"),
-                (Mode::Exterior, "Exterior Only"),
-                (Mode::Partial, "Partial Interior"),
-            ] {
-                changed |= ui.radio_value(&mut view.mode, mode, label).changed();
-            }
-            if view.mode == Mode::Partial {
-                ui.separator();
-                ui.label("Show interiors for");
-                egui::ScrollArea::vertical()
-                    .max_height(240.)
-                    .show(ui, |ui| {
-                        for l in &levels.rows {
-                            let mut all = view.levels.contains(&l.id);
-                            if ui.checkbox(&mut all, &l.name).changed() {
-                                if all {
-                                    view.levels.insert(l.id);
-                                } else {
-                                    view.levels.remove(&l.id);
-                                }
-                                changed = true;
-                            }
-                            ui.indent(l.id, |ui| {
-                                for (i, r) in rooms.0.iter().filter(|r| r.level == l.id).enumerate()
-                                {
-                                    let mut show = view.rooms.contains(&r.source);
-                                    if ui
-                                        .add_enabled(
-                                            !all,
-                                            egui::Checkbox::new(
-                                                &mut show,
-                                                format!(
-                                                    "Room {}   ·   {:.2} m²",
-                                                    i + 1,
-                                                    crate::walls::geometry::signed_area(&r.polygon)
-                                                ),
-                                            ),
-                                        )
-                                        .changed()
-                                    {
-                                        if show {
-                                            view.rooms.insert(r.source.clone());
-                                        } else {
-                                            view.rooms.remove(&r.source);
-                                        }
-                                        changed = true;
-                                    }
-                                }
-                            });
-                        }
-                    });
-            }
+    crate::workspace::docks::drawer(egui_ctx, "building_view", true, |ui| {
+        for (mode, label) in [
+            (Mode::Full, "Full Building"),
+            (Mode::Exterior, "Exterior Only"),
+            (Mode::Partial, "Partial Interior"),
+        ] {
+            changed |= ui.radio_value(&mut view.mode, mode, label).changed();
+        }
+        if view.mode == Mode::Partial {
             ui.separator();
-            changed |= ui.checkbox(&mut view.hide_walls, "Hide walls").changed();
-            changed |= ui
-                .checkbox(&mut view.hide_ceilings, "Hide ceilings")
-                .changed();
-            if ui
-                .add_enabled(
-                    !selection.is_empty(),
-                    egui::Button::new("Hide selected construction"),
-                )
-                .clicked()
-            {
-                view.hide(selection.iter().copied());
-                changed = true;
-            }
-            if ui.button("Clear temporary hiding").clicked() {
-                view.show_all();
-                changed = true;
-            }
-        });
-    if let Some(frame) = frame {
-        glass.push_logical(
-            frame.response.rect,
-            f32::from(crate::workspace::chrome::PANEL_RADIUS),
-            crate::glass::GlassKind::Sheet,
-            egui_ctx.pixels_per_point(),
-        );
-    }
-    view.open = open;
+            ui.label("Show interiors for");
+            egui::ScrollArea::vertical()
+                .max_height(240.)
+                .show(ui, |ui| {
+                    for l in &levels.rows {
+                        let mut all = view.levels.contains(&l.id);
+                        if crate::workspace::chrome::checkbox(ui, &mut all, &l.name).changed() {
+                            if all {
+                                view.levels.insert(l.id);
+                            } else {
+                                view.levels.remove(&l.id);
+                            }
+                            changed = true;
+                        }
+                        ui.indent(l.id, |ui| {
+                            for (i, r) in rooms.0.iter().filter(|r| r.level == l.id).enumerate() {
+                                let mut show = view.rooms.contains(&r.source);
+                                if ui
+                                    .add_enabled(
+                                        !all,
+                                        crate::workspace::chrome::Check::new(
+                                            &mut show,
+                                            format!(
+                                                "Room {}   ·   {:.2} m²",
+                                                i + 1,
+                                                crate::walls::geometry::signed_area(&r.polygon)
+                                            ),
+                                        ),
+                                    )
+                                    .changed()
+                                {
+                                    if show {
+                                        view.rooms.insert(r.source.clone());
+                                    } else {
+                                        view.rooms.remove(&r.source);
+                                    }
+                                    changed = true;
+                                }
+                            }
+                        });
+                    }
+                });
+        }
+        ui.separator();
+        changed |=
+            crate::workspace::chrome::checkbox(ui, &mut view.hide_walls, "Hide walls").changed();
+        changed |= crate::workspace::chrome::checkbox(ui, &mut view.hide_ceilings, "Hide ceilings")
+            .changed();
+        if ui
+            .add_enabled(
+                !selection.is_empty(),
+                egui::Button::new("Hide selected construction"),
+            )
+            .clicked()
+        {
+            view.hide(selection.iter().copied());
+            changed = true;
+        }
+        if ui.button("Clear temporary hiding").clicked() {
+            view.show_all();
+            changed = true;
+        }
+    });
     if changed {
         egui_ctx.request_repaint();
     }
@@ -272,7 +256,14 @@ fn filter(
         Option<&crate::walls::fixtures::WallFixture>,
         Option<&crate::paths::FencePath>,
     )>,
+    arrays: Query<&crate::modules::SmartArray>,
 ) {
+    let replaced = crate::copies::replaced(
+        objects
+            .iter()
+            .filter_map(|o| o.9)
+            .chain(arrays.iter().flat_map(crate::copies::repeated)),
+    );
     for (
         entity,
         id,
@@ -339,7 +330,8 @@ fn filter(
             levels.visible(fence.level)
         } else {
             continue;
-        } && !view.hidden.contains(id);
+        } && !view.hidden.contains(id)
+            && !replaced.contains(id);
         visibility.set_if_neq(if show {
             Visibility::Inherited
         } else {

@@ -286,7 +286,7 @@ fn move_project_keep_embedded_mesh_texture_and_remap_conflicting_material() {
     w.resource_mut::<HdriEnvironment>().path = old.0.join("sky.hdr").display().to_string();
     let slots = MaterialSlots {
         primary: Some(SlotAssignment::new(id, Vec2::splat(1.2))),
-        secondary: None,
+        ..default()
     };
     w.spawn((
         ObjectId(1),
@@ -371,6 +371,43 @@ fn move_project_keep_embedded_mesh_texture_and_remap_conflicting_material() {
         lib.get(remapped).unwrap().base_color_map,
         Some(new.0.join("assets/oak.png"))
     );
+}
+
+#[test]
+fn textures_a_project_asks_for_still_come_after_it_opened() {
+    bevy::tasks::AsyncComputeTaskPool::get_or_init(Default::default);
+    let texture = crate::textures::named("ashlar").unwrap();
+    let dir = Scratch::new("textures");
+    let mut w = editor();
+    w.init_resource::<crate::materials::MaterialCache>();
+    w.init_resource::<crate::library::bundled::KnownImages>();
+    w.resource_mut::<ObjectIds>().reserve_through(1);
+    let mesh = w.resource_mut::<Assets<Mesh>>().add(Cuboid::default());
+    let material = w.resource_scope(|w, mut known: Mut<crate::library::bundled::KnownImages>| {
+        w.resource_scope(|w, mut cache: Mut<crate::materials::MaterialCache>| {
+            w.resource_scope(|w, mut images: Mut<Assets<Image>>| {
+                let mut materials = w.resource_mut::<Assets<StandardMaterial>>();
+                let plain = StandardMaterial::default();
+                known.dress(plain, texture, &mut cache, &mut images, &mut materials)
+            })
+        })
+    });
+    w.spawn((
+        ObjectId(1),
+        Transform::IDENTITY,
+        Mesh3d(mesh),
+        MeshMaterial3d(material),
+    ));
+    let bytes = encode(&mut w, &dir.0);
+    // A TECTA just started, which has drawn no texture yet.
+    let mut r = editor();
+    r.init_resource::<crate::materials::MaterialCache>();
+    disk::decode(&bytes)
+        .unwrap()
+        .restore(&mut r, &dir.0)
+        .unwrap();
+    let cache = r.resource::<crate::materials::MaterialCache>();
+    assert!(cache.is_coming(texture));
 }
 
 #[test]
@@ -635,8 +672,8 @@ fn scene_app() -> App {
         })
         .init_resource::<crate::export::Export>()
         .insert_resource(WallAssets {
+            pane: default(),
             material: material.clone(),
-            preview: material.clone(),
             detail: material,
         })
         .add_systems(
@@ -691,7 +728,7 @@ fn build_representative_scene(app: &mut App) {
             MeshMaterial3d(colour.clone()),
             MaterialSlots {
                 primary: Some(SlotAssignment::new(plaster, Vec2::splat(1.))),
-                secondary: None,
+                ..default()
             },
         ));
     }
@@ -988,7 +1025,11 @@ fn assemblies_and_array_sources_keep_meshes_and_materials() {
         material: Some(material.clone()),
         materials: Some(MaterialSlots {
             primary: Some(SlotAssignment::new(id, Vec2::ONE)),
-            secondary: None,
+            faces: crate::paint::FacePaint {
+                base: 42,
+                of: vec![(3, SlotAssignment::new(id, Vec2::splat(0.5)))],
+            },
+            ..default()
         }),
         ..default()
     };
@@ -1036,7 +1077,12 @@ fn assemblies_and_array_sources_keep_meshes_and_materials() {
                 .metallic,
             0.25
         );
-        let slot = s.materials.as_ref().unwrap().primary.as_ref().unwrap();
+        let slots = s.materials.as_ref().unwrap();
+        let slot = slots.primary.as_ref().unwrap();
+        assert_eq!((slots.faces.base, slots.faces.of.len()), (42, 1));
+        let painted = slots.faces.get(3).expect("paint kept");
+        assert_eq!(painted.material, slot.material);
+        assert_eq!(painted.real_world_scale, Vec2::splat(0.5));
         assert_eq!(
             r.resource::<MaterialLibrary>()
                 .get(slot.material)
@@ -1149,6 +1195,42 @@ fn ornaments_keep_their_settings() {
     plain.resource_mut::<ObjectIds>().reserve_through(1);
     let doc = Document::capture(&mut plain, &dir.0).unwrap();
     assert_eq!(doc.section_names().count(), 0);
+}
+
+/// An ornament an older build cut into other faces is made anew, but not
+/// one whose single faces are painted: the paint goes by their numbers.
+#[test]
+fn older_ornaments_are_made_anew() {
+    use crate::materials::{MaterialId, MaterialSlots, SlotAssignment};
+    use crate::ornament::OrnamentKind;
+    let dir = Scratch::new("older-ornament");
+    let part = OrnamentKind::Console.part();
+    let mut old = part.build(0);
+    old.faces.truncate(old.faces.len() / 2);
+    let mut paint = MaterialSlots::default();
+    paint.faces.base = crate::paint::topology(&old.faces);
+    paint.faces.set(
+        1,
+        Some(SlotAssignment::new(MaterialId(1), bevy::math::Vec2::ONE)),
+    );
+    let mut w = editor();
+    w.resource_mut::<ObjectIds>().reserve_through(2);
+    w.spawn((ObjectId(1), Transform::IDENTITY, old.clone()));
+    w.spawn((ObjectId(2), Transform::IDENTITY, old.clone(), paint));
+    let bytes = encode(&mut w, &dir.0);
+    let mut r = editor();
+    disk::decode(&bytes)
+        .unwrap()
+        .restore(&mut r, &dir.0)
+        .unwrap();
+    let mut masses: Vec<_> = r
+        .query::<(&ObjectId, &Mass)>()
+        .iter(&r)
+        .map(|(id, m)| (id.0, m.clone()))
+        .collect();
+    masses.sort_by_key(|m| m.0);
+    assert_eq!(masses[0].1, part.build(0));
+    assert_eq!(masses[1].1, old);
 }
 
 /// A mirrored part is built from its settings again and must stand exactly
@@ -1485,4 +1567,75 @@ fn a_project_reaches_no_unknown_server() {
     assert!(notes.iter().any(|n| n.contains("Network file not opened")));
     let path = &r.resource::<HdriEnvironment>().path;
     assert_eq!(Path::new(path), dir.join("assets").join("sky.hdr"));
+}
+
+/// Rounded edges and what an editable copy stands for come along with
+/// objects, arrays and saved assemblies.
+#[test]
+fn the_finish_of_shapes_and_their_originals_are_kept() {
+    use crate::mass::Mass;
+    let dir = Scratch::new("shapes");
+    let mut w = editor();
+    w.resource_mut::<ObjectIds>().reserve_through(9);
+    let mut mass = Mass::block(0, Vec3::ONE);
+    mass.finish.round = 0.01;
+    mass.finish.smooth = true;
+    mass.copy_of = Some(ObjectId(3));
+    w.spawn((ObjectId(8), Transform::IDENTITY, mass.clone()));
+    w.spawn((ObjectId(9), Transform::IDENTITY, Mass::block(0, Vec3::ONE)));
+    let bytes = encode(&mut w, &dir.0);
+    let mut r = editor();
+    disk::decode(&bytes)
+        .unwrap()
+        .restore(&mut r, &dir.0)
+        .unwrap();
+    let mut found: Vec<(ObjectId, Mass)> = r
+        .query::<(&ObjectId, &Mass)>()
+        .iter(&r)
+        .map(|(id, m)| (*id, m.clone()))
+        .collect();
+    found.sort_by_key(|(id, _)| id.0);
+    assert_eq!(found[0].1, mass);
+    assert_eq!(found[1].1, Mass::block(0, Vec3::ONE));
+}
+
+#[test]
+fn what_stands_in_an_opening_is_kept() {
+    use crate::ornament::joinery::{self, Design};
+    use crate::walls::Face;
+    use crate::walls::fixtures::WallFixture;
+    let dir = Scratch::new("fittings");
+    let mut w = editor();
+    w.resource_mut::<ObjectIds>().reserve_through(9);
+    let mut design = Design::named("casement").unwrap();
+    let mut numbers = design.numbers();
+    numbers[0] = 0.31;
+    design = design.with(&numbers);
+    let crafted = WallFixture::designed(ObjectId(1), 0, 2.0, Face::Left, design);
+    let plain = WallFixture::window(ObjectId(1), 0, 5.0);
+    let slots = joinery::materials(
+        &design,
+        &mut w.resource_mut::<crate::materials::MaterialLibrary>(),
+    );
+    w.spawn((ObjectId(8), Transform::IDENTITY, crafted.clone(), slots));
+    w.spawn((ObjectId(9), Transform::IDENTITY, plain.clone()));
+    let bytes = encode(&mut w, &dir.0);
+    let mut r = editor();
+    disk::decode(&bytes)
+        .unwrap()
+        .restore(&mut r, &dir.0)
+        .unwrap();
+    let mut found: Vec<(ObjectId, WallFixture, usize)> = r
+        .query::<(
+            &ObjectId,
+            &WallFixture,
+            Option<&crate::materials::MaterialSlots>,
+        )>()
+        .iter(&r)
+        .map(|(id, f, s)| (*id, f.clone(), s.map_or(0, |s| s.faces.of.len())))
+        .collect();
+    found.sort_by_key(|(id, ..)| id.0);
+    assert_eq!(found[0].1, crafted);
+    assert_eq!(found[0].2, 2, "stone and iron");
+    assert_eq!(found[1].1, plain);
 }

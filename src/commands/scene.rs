@@ -242,7 +242,8 @@ pub(super) fn describe(world: &World, e: Entity) -> Value {
         out["panel_edits"] = panels.0.len().into();
     }
     if let Some(slots) = world.get::<MaterialSlots>(e).filter(|s| !s.is_empty()) {
-        out["materials"] = super::stage::slots_json(slots);
+        out["materials"] =
+            super::stage::slots_json(slots, world.get::<crate::walls::Wall>(e).is_some());
     }
     out
 }

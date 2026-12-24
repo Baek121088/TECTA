@@ -4,6 +4,11 @@ use super::{
     Fallible,
     codec::{Pixels, cases, record},
 };
+use crate::{
+    library::bundled::{self, KnownImages},
+    materials::MaterialCache,
+    textures,
+};
 use bevy::{
     asset::RenderAssetUsages,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
@@ -40,10 +45,10 @@ impl Shape {
         let Some(VertexAttributeValues::Float32x3(positions)) =
             mesh.attribute(Mesh::ATTRIBUTE_POSITION)
         else {
-            return Err("Static mesh has no positions".into());
+            return Err("Its shape has no points".into());
         };
         if mesh.primitive_topology() != PrimitiveTopology::TriangleList {
-            return Err("Only static triangle meshes can be saved".into());
+            return Err("Only plain shapes made of triangles can be saved".into());
         }
         let normals = match mesh.attribute(Mesh::ATTRIBUTE_NORMAL) {
             Some(VertexAttributeValues::Float32x3(n)) => n.clone(),
@@ -90,6 +95,7 @@ impl Shape {
             normals: self.normals,
             uvs: self.uv,
             indices: self.indices,
+            ..default()
         });
         if mesh
             .attribute(Mesh::ATTRIBUTE_NORMAL)
@@ -190,6 +196,7 @@ record!(Texture {
 
 impl Texture {
     fn capture(img: &Image) -> Fallible<Self> {
+        let img = &*crate::textures::largest(img);
         let d = &img.texture_descriptor;
         Ok(Self {
             width: d.size.width,
@@ -198,6 +205,19 @@ impl Texture {
             repeat: matches!(&img.sampler,ImageSampler::Descriptor(s) if matches!(s.address_mode_u,ImageAddressMode::Repeat)),
             data: Pixels(img.data.clone().ok_or("Texture data unavailable")?),
         })
+    }
+    /// One that TECTA has itself, by its name alone.
+    fn named(name: &str) -> Self {
+        Self {
+            width: 0,
+            height: 0,
+            format: name.to_owned(),
+            repeat: true,
+            data: Pixels(Vec::new()),
+        }
+    }
+    fn is_named(&self) -> bool {
+        self.data.0.is_empty() && bundled::is_name(&self.format)
     }
     fn format(&self) -> Fallible<TextureFormat> {
         use TextureFormat::*;
@@ -278,7 +298,7 @@ impl Table {
         {
             return Err("Invalid mesh or texture reference".into());
         }
-        for img in &self.textures {
+        for img in self.textures.iter().filter(|i| !i.is_named()) {
             img.format()?;
         }
         Ok(())
@@ -288,22 +308,56 @@ impl Table {
             && material.is_none_or(|i| i < self.finishes.len())
     }
     pub fn restore(self, world: &mut World) -> Fallible<Restored> {
+        // Built-in textures are drawn, not read, and shared with the rest.
+        let drawn: Vec<_> = self
+            .textures
+            .iter()
+            .map(|t| t.is_named().then(|| textures::find(t.format.as_ref()))?)
+            .collect();
+        let mut pictures = bundled::Pictures::default();
         let images = self
             .textures
             .into_iter()
-            .map(Texture::build)
+            .map(|t| {
+                if t.is_named() {
+                    Ok((pictures.get(&t.format), Some(t.format)))
+                } else {
+                    Ok((t.build()?, None))
+                }
+            })
             .collect::<Fallible<Vec<_>>>()?;
         let images: Vec<_> = images
             .into_iter()
-            .map(|v| world.resource_mut::<Assets<Image>>().add(v))
+            .map(|(image, name)| {
+                let image = world.resource_mut::<Assets<Image>>().add(image);
+                if let Some(name) = name {
+                    world
+                        .get_resource_or_init::<KnownImages>()
+                        .keep(&image, name);
+                }
+                image
+            })
             .collect();
         let materials = self
             .finishes
             .into_iter()
             .map(|f| {
-                world
-                    .resource_mut::<Assets<StandardMaterial>>()
-                    .add(f.build(&images))
+                let texture = f.textures[0].and_then(|i| drawn[i]).map(|t| t.0);
+                let material = f.build(&images);
+                let Some(texture) = texture else {
+                    return world
+                        .resource_mut::<Assets<StandardMaterial>>()
+                        .add(material);
+                };
+                world.init_resource::<MaterialCache>();
+                world.resource_scope(|world, mut known: Mut<KnownImages>| {
+                    world.resource_scope(|world, mut cache: Mut<MaterialCache>| {
+                        world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
+                            let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
+                            known.dress(material, texture, &mut cache, &mut images, &mut materials)
+                        })
+                    })
+                })
             })
             .collect();
         let mut sources = Sources::default();
@@ -344,7 +398,7 @@ impl Index {
         let mesh = world
             .resource::<Assets<Mesh>>()
             .get(h)
-            .ok_or("Static mesh unavailable")?;
+            .ok_or("Its shape is not available")?;
         let shape = Shape::capture(mesh, self.sources.get(&h.id()).cloned())?;
         let i = self.table.shapes.len();
         self.table.shapes.push(shape);
@@ -376,7 +430,12 @@ impl Index {
                         .get(h)
                         .ok_or("Texture unavailable")?;
                     let i = self.table.textures.len();
-                    self.table.textures.push(Texture::capture(img)?);
+                    let known = world.get_resource::<KnownImages>();
+                    let texture = match known.and_then(|k| k.name(h)) {
+                        Some(name) => Texture::named(name),
+                        None => Texture::capture(img)?,
+                    };
+                    self.table.textures.push(texture);
                     self.images.insert(h.id(), i);
                     *slot = Some(i);
                 }

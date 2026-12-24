@@ -103,8 +103,14 @@ fn fragment(in: VertexOutput) -> GridOutput {
         fade = distance_fade * angle_fade;
     }
 
+    // Quieter in the cinematic look, which shades in high range.
+    var strength = 0.15;
+    @if(TONEMAP_IN_SHADER) {
+        strength = 1.0;
+    }
+
     var out: GridOutput;
-    out.color = vec4(color.rgb, color.a * fade);
+    out.color = vec4(color.rgb, color.a * fade * strength);
     // Pull the grid slightly toward the camera (reverse-Z: larger is nearer)
     // so it never z-fights coplanar surfaces such as the ground.
     if orthographic {

@@ -23,6 +23,9 @@ pub(super) struct Kit {
     second: Option<[f32; 4]>,
     /// Pieces so far with a face buried in the wall.
     buried: u32,
+    /// Where along the wall the pieces that keep their shape on a curved one
+    /// are fixed to it, by number.
+    fixed: HashMap<usize, f32>,
 }
 
 pub(super) fn v(x: f32, y: f32) -> Vec2 {
@@ -60,6 +63,30 @@ impl Kit {
         self.second = before;
     }
 
+    /// Colours what follows, until [`Self::tint_back`] with what this gives.
+    pub fn tint(&mut self, colour: [f32; 4]) -> Option<[f32; 4]> {
+        self.second.replace(colour)
+    }
+
+    pub fn tint_back(&mut self, old: Option<[f32; 4]>) {
+        self.second = old;
+    }
+
+    /// Turned about an axis out of the wall at `c`: `profile` in (radius,
+    /// out from the wall).
+    pub fn lathe_out(&mut self, c: Vec2, profile: &[Vec2], sides: usize) {
+        let rings: Vec<Vec<Vec3>> = profile
+            .iter()
+            .map(|p| {
+                disc(c, p.x, sides)
+                    .into_iter()
+                    .map(|q| q.extend(p.y))
+                    .collect()
+            })
+            .collect();
+        self.add(sweep(&rings, false));
+    }
+
     /// The pieces, bent round a wall of this radius where it is not 0.
     pub fn done(self, radius: f32) -> Vec<Piece> {
         let mut pieces = self.pieces;
@@ -70,8 +97,12 @@ impl Kit {
                 .flat_map(|p| &p.solid.0)
                 .fold(0.0f32, |m, p| m.max(p.x.abs()));
             let radius = radius.max(reach / (0.75 * PI)).max(0.3);
-            for p in &mut pieces {
-                p.solid = bend(&p.solid, radius);
+            for (i, p) in pieces.iter_mut().enumerate() {
+                let at = self.fixed.get(&i).copied();
+                p.solid = match at.filter(|&at| stands(&p.solid, at, radius)) {
+                    Some(at) => turn(&p.solid, at, radius),
+                    None => bend(&p.solid, radius),
+                };
             }
         }
         // The second material last: see `Ornament::second_from`.
@@ -137,6 +168,21 @@ impl Kit {
         ));
     }
 
+    /// A moulding round all four sides of an upright block about the origin,
+    /// `half` (x, z) in plan: `section` in (out from its faces, height).
+    pub fn belt(&mut self, section: &[Vec2], half: Vec2) {
+        let rings: Vec<Vec<Vec3>> = [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+            .iter()
+            .map(|&(a, b)| {
+                section
+                    .iter()
+                    .map(|p| Vec3::new(a * (half.x + p.x), p.y, b * (half.y + p.x)))
+                    .collect()
+            })
+            .collect();
+        self.add(sweep(&rings, true));
+    }
+
     /// Turned about an upright axis through (x, z): `profile` in (radius, y).
     pub fn lathe(&mut self, x: f32, z: f32, profile: &[Vec2], sides: usize) {
         let rings: Vec<Vec<Vec3>> = profile
@@ -167,6 +213,12 @@ impl Kit {
         self.add(sweep(&rings, true));
     }
 
+    /// Carved work from piece number `from` on is one thing about `x`: on a
+    /// curved wall it is turned to face out as it is, not bent.
+    pub fn whole(&mut self, from: usize, x: f32) {
+        self.fixed.extend((from..self.pieces.len()).map(|i| (i, x)));
+    }
+
     /// How many pieces there are, to [`Self::shift`] later ones.
     pub fn len(&self) -> usize {
         self.pieces.len()
@@ -174,6 +226,11 @@ impl Kit {
 
     /// Moves every piece from number `from` on.
     pub fn shift(&mut self, from: usize, by: Vec3) {
+        for (&i, x) in &mut self.fixed {
+            if i >= from {
+                *x += by.x;
+            }
+        }
         for piece in &mut self.pieces[from..] {
             piece.solid.0.iter_mut().for_each(|p| *p += by);
         }
@@ -181,20 +238,73 @@ impl Kit {
 
     /// A rounded lump: carved fruit and flowers.
     pub fn lump(&mut self, centre: Vec3, half: Vec3) {
-        const SIDES: usize = 8;
-        let rings: Vec<Vec<Vec3>> = [-0.94f32, -0.6, 0.0, 0.6, 0.94]
+        if half.min_element() < 0.006 {
+            return self.bead(centre, half);
+        }
+        self.egg(
+            centre,
+            half,
+            12,
+            &[0.97, 0.8, 0.45, 0.0, -0.45, -0.8, -0.97],
+        );
+    }
+
+    /// A small lump, for beads and carved bands of many.
+    pub fn bead(&mut self, centre: Vec3, half: Vec3) {
+        if half.min_element() < FINEST {
+            return;
+        }
+        self.egg(centre, half, 8, &[0.92, 0.5, -0.5, -0.92]);
+    }
+
+    fn egg(&mut self, centre: Vec3, half: Vec3, sides: usize, levels: &[f32]) {
+        let rings: Vec<Vec<Vec3>> = levels
             .iter()
             .map(|&t| {
                 let r = (1.0 - t * t).sqrt();
-                (0..SIDES)
+                (0..sides)
                     .map(|i| {
-                        let d = Vec2::from_angle(TAU * (i as f32 + 0.5) / SIDES as f32) * r;
+                        let d = Vec2::from_angle(TAU * (i as f32 + 0.5) / sides as f32) * r;
                         centre + half * Vec3::new(d.x, t, d.y)
                     })
                     .collect()
             })
             .collect();
         self.add(sweep(&rings, false));
+        self.whole(self.len() - 1, centre.x);
+    }
+
+    /// A carved leaf along `spine`, `wide` at its widest: a raised rib down
+    /// the middle, hollows beside it and edges cut into `lobes`. It faces
+    /// along the spine crossed with `across`.
+    pub fn leaf(&mut self, spine: &[Vec3], across: Vec3, wide: f32, lobes: usize) {
+        if wide > 4.0 * FINEST {
+            self.add(leaf(spine, across, wide, lobes));
+            let middle = spine[spine.len() / 2].x;
+            self.whole(self.len() - 1, middle);
+        }
+    }
+
+    /// An open flower against the wall about `c`: petals round a bud on a
+    /// disc, standing out `out`.
+    pub fn rosette(&mut self, c: Vec2, r: f32, out: f32, petals: usize) {
+        let from = self.len();
+        self.plate(&disc(c, r, 24), -SINK, out * 0.3);
+        let wide = (TAU * 0.62 * r / petals as f32) * 1.02;
+        for k in 0..petals {
+            let d = Vec2::from_angle(TAU * k as f32 / petals as f32 + PI * 0.5);
+            let spine: Vec<Vec3> = (0..=8)
+                .map(|i| {
+                    let t = i as f32 / 8.0;
+                    let p = c + d * r * (0.12 + 0.86 * t);
+                    p.extend(out * (0.34 + 0.42 * (PI * (0.1 + 0.75 * t)).sin()))
+                })
+                .collect();
+            self.leaf(&spine, d.perp().extend(0.0), wide, 1);
+        }
+        let bud = Vec3::new(r * 0.24, r * 0.24, out * 0.36);
+        self.lump(c.extend(out * 0.62), bud);
+        self.whole(from, c.x);
     }
 
     /// A flat bar of width `wide` and thickness `thick` along a path in a
@@ -214,6 +324,25 @@ impl Kit {
         self.add(sweep(&rings, false));
     }
 
+    /// A round moulding of radius `r` along a path in a plane, as
+    /// [`Self::bar`].
+    pub fn roll(&mut self, path: &[Vec2], r: f32, sides: usize, place: impl Fn(Vec2, f32) -> Vec3) {
+        let across = mitres(path, false);
+        let rings: Vec<Vec<Vec3>> = path
+            .iter()
+            .zip(&across)
+            .map(|(&p, &m)| {
+                (0..sides)
+                    .map(|i| {
+                        let d = Vec2::from_angle(TAU * (i as f32 + 0.5) / sides as f32) * r;
+                        place(p + m * d.x, d.y)
+                    })
+                    .collect()
+            })
+            .collect();
+        self.add(sweep(&rings, false));
+    }
+
     /// A moulding round an opening: `section` in (out from the opening, out
     /// from the wall), along the lines `curve` gives for each offset.
     pub fn round(&mut self, section: &[Vec2], curve: impl Fn(f32) -> Vec<Vec2>, closed: bool) {
@@ -221,34 +350,230 @@ impl Kit {
     }
 
     /// A scrolled bracket: `wide` across at `x`, from `top` down `tall`,
-    /// standing out `out`.
-    pub fn console(&mut self, x: f32, wide: f32, top: f32, tall: f32, out: f32) {
-        const N: usize = 14;
-        let cap = tall * 0.12;
-        let mut side = vec![
-            v(-SINK, top - tall),
-            v(-SINK, top),
-            v(out, top),
-            v(out, top - cap),
-        ];
-        // An S from a full scroll at the top to a small one at the foot.
-        side.extend((0..=N).map(|i| {
-            let t = i as f32 / N as f32;
-            let fall = t * t * (3.0 - 2.0 * t);
-            let z = out * (0.92 - 0.72 * fall + 0.1 * (TAU * t).sin());
-            v(z, top - cap - (tall - cap) * t)
-        }));
+    /// standing out `out`. A `fine` one is carved: raised scrolls on both
+    /// sides and a leaf down its front.
+    pub fn console(&mut self, x: f32, wide: f32, top: f32, tall: f32, out: f32, fine: bool) {
+        let from = self.len();
+        self.scrolled(x, wide, top, tall, out, fine);
+        self.whole(from, x);
+    }
+
+    fn scrolled(&mut self, x: f32, wide: f32, top: f32, tall: f32, out: f32, fine: bool) {
+        let s = Scroll::new(top, tall, out);
         let w = wide * 0.5;
-        self.side(&side, x - w, x + w);
-        // The eyes of the scrolls, showing on both sides.
-        for (z, y, r) in [
-            (out * 0.66, top - cap - tall * 0.17, out * 0.2),
-            (out * 0.16, top - tall * 0.9, out * 0.1),
-        ] {
-            let r = r.min(tall * 0.14);
-            self.side(&disc(v(z, y), r, 12), x - w * 1.14, x + w * 1.14);
+        // Too small to carve.
+        let fine = fine && s.r1 > 0.014 && s.r2 > 0.008 && w > 0.018;
+        // A slab on top, then two cheeks with a hollow front between them.
+        self.block([x - w * 1.1, x + w * 1.1], [s.under, top], [-SINK, out]);
+        let side = s.outline();
+        if !fine {
+            self.side(&side, x - w, x + w);
+            for (c, r) in [(s.high, s.r1), (s.low, s.r2)] {
+                self.side(&disc(c, r * 0.55, 12), x - w * 1.12, x + w * 1.12);
+            }
+            return;
+        }
+        let cheek = w * 0.58;
+        self.side(&side, x - w, x - cheek);
+        self.side(&side, x + cheek, x + w);
+        let hollow: Vec<Vec2> = side
+            .iter()
+            .map(|p| v(if p.x > 0.0 { p.x * 0.88 } else { p.x }, p.y))
+            .collect();
+        self.side(&hollow, x - cheek, x + cheek);
+        let band = s.r1 * 0.16;
+        let line = s.relief(band * 0.62);
+        let proud = (w * 0.2).min(s.r1 * 0.3);
+        for m in [-1.0f32, 1.0] {
+            self.bar(&line, band, proud, |p, o| {
+                Vec3::new(x + m * (w + o), p.y, p.x)
+            });
+            for (c, r) in [(s.high, s.r1), (s.low, s.r2)] {
+                self.lump(
+                    Vec3::new(x + m * w, c.y, c.x),
+                    Vec3::new(proud * 0.95, r * 0.24, r * 0.24),
+                );
+            }
+        }
+        // The leaf lies in the hollow and lifts its tip off it.
+        let n = 16;
+        let spine: Vec<Vec3> = (0..=n)
+            .map(|i| {
+                let t = i as f32 / n as f32;
+                let p = s.front(0.02 + 0.96 * t);
+                let lift = out * (0.03 + 0.17 * t.powi(3));
+                Vec3::new(x, p.y, p.x * 0.88 + lift)
+            })
+            .collect();
+        self.leaf(
+            &spine,
+            Vec3::X,
+            (cheek * 1.9).min(tall * 0.45).min(s.r1 * 2.4),
+            4,
+        );
+    }
+}
+
+/// The side view of a scrolled bracket, in (z, y): a large scroll at its
+/// top, a small one at its foot and an S between them.
+struct Scroll {
+    top: f32,
+    foot: f32,
+    under: f32,
+    high: Vec2,
+    r1: f32,
+    low: Vec2,
+    r2: f32,
+}
+
+/// Where the S leaves the upper scroll and meets the lower one.
+const LEAVE: f32 = -0.96;
+const MEET: f32 = 0.61;
+
+impl Scroll {
+    fn new(top: f32, tall: f32, out: f32) -> Self {
+        let under = top - tall * 0.07;
+        let rest = tall * 0.93;
+        let r1 = (out * 0.4).min(rest * 0.24);
+        let r2 = (r1 * 0.62).min(out * 0.3).min(rest * 0.14);
+        Self {
+            top,
+            foot: top - tall,
+            under,
+            high: v(out * 0.96 - r1, under - r1),
+            r1,
+            low: v(r2 + out * 0.03, top - tall + r2),
+            r2,
         }
     }
+
+    /// The S, `inset` inside the outline.
+    fn s(&self, inset: f32, t: f32) -> Vec2 {
+        let on = |c: Vec2, r: f32, a: f32| c + Vec2::from_angle(a) * (r - inset);
+        let (a, b) = (on(self.high, self.r1, LEAVE), on(self.low, self.r2, MEET));
+        let k = (a.distance(b) * 0.38).min((a.y - b.y).abs());
+        // Clockwise at either end, and never back into the wall.
+        let along = |a: f32| -Vec2::from_angle(a).perp();
+        let clear = self.high.x * 0.06;
+        let (m, n) = (along(LEAVE), along(MEET));
+        let (p, q) = (
+            a + m * k.min((a.x - clear).max(0.0) / -m.x),
+            b - n * k.min((b.x - clear).max(0.0) / n.x),
+        );
+        let u = 1.0 - t;
+        a * u.powi(3) + p * (3.0 * u * u * t) + q * (3.0 * u * t * t) + b * t.powi(3)
+    }
+
+    /// Down the front, from the nose of the upper scroll to the lower one.
+    fn front(&self, t: f32) -> Vec2 {
+        if t < 0.25 {
+            self.high + Vec2::from_angle(LEAVE * (t / 0.25)) * self.r1
+        } else {
+            self.s(0.0, (t - 0.25) / 0.75)
+        }
+    }
+
+    fn outline(&self) -> Vec<Vec2> {
+        debug_assert!(self.top > self.foot);
+        let arc = |c: Vec2, r: f32, from: f32, to: f32, n: usize| {
+            (0..=n).map(move |i| {
+                let a = from + (to - from) * i as f32 / n as f32;
+                c + Vec2::from_angle(a) * r
+            })
+        };
+        let mut line = vec![v(-SINK, self.under)];
+        line.extend(arc(self.high, self.r1, PI * 0.5, LEAVE, 14));
+        line.extend((1..10).map(|i| self.s(0.0, i as f32 / 10.0)));
+        line.extend(arc(self.low, self.r2, MEET, -PI * 0.5, 10));
+        line.push(v(-SINK, self.foot));
+        line
+    }
+
+    /// The raised line on the side: out of the upper scroll's eye, down the
+    /// S and into the lower one's.
+    fn relief(&self, inset: f32) -> Vec<Vec2> {
+        const TURNS: f32 = 1.3 * TAU;
+        let mut line: Vec<Vec2> = (0..24)
+            .map(|i| {
+                let t = i as f32 / 24.0;
+                let r = self.r1 * 0.3 + (self.r1 * 0.7 - inset) * t;
+                self.high + Vec2::from_angle(LEAVE + TURNS * (1.0 - t)) * r
+            })
+            .collect();
+        line.extend((0..=8).map(|i| self.s(inset, i as f32 / 8.0)));
+        line.extend((1..=20).map(|i| {
+            let t = i as f32 / 20.0;
+            let r = (self.r2 - inset) + (self.r2 * 0.4 - self.r2 + inset) * t;
+            self.low + Vec2::from_angle(MEET - TURNS * t) * r
+        }));
+        line
+    }
+}
+
+/// Half the size of the least thing that is carved: the mesher drops
+/// triangles much smaller.
+const FINEST: f32 = 0.003;
+
+/// See [`Kit::leaf`].
+pub(super) fn leaf(spine: &[Vec3], across: Vec3, wide: f32, lobes: usize) -> Solid {
+    let last = spine.len() - 1;
+    let long: f32 = spine.windows(2).map(|p| p[0].distance(p[1])).sum();
+    // Broader or thicker than this it would fold over in its curls.
+    let wide = wide.min(long * 0.8);
+    let small = wide < 0.045;
+    let rings: Vec<Vec<Vec3>> = spine
+        .iter()
+        .enumerate()
+        .map(|(i, &p)| {
+            let t = i as f32 / last as f32;
+            let along = (spine[(i + 1).min(last)] - spine[i.saturating_sub(1)]).normalize_or_zero();
+            let up = along.cross(across).normalize_or(Vec3::Z);
+            // Narrow at the root, full in the middle, drawn to a point.
+            let body = 0.12 + 0.88 * (PI * (0.14 + 0.86 * t)).sin().max(0.0).powf(0.8);
+            let cut = 0.74 + 0.26 * (PI * lobes as f32 * t).sin().abs();
+            let w = wide * 0.5 * body * if lobes > 1 { cut } else { 1.0 };
+            let h = (w * 0.42).min(long * 0.06);
+            if small {
+                return [(-1.0, 0.1), (0.0, 1.0), (1.0, 0.1), (0.0, -0.4)]
+                    .map(|(a, b)| p + across * (a * w) + up * (b * h))
+                    .to_vec();
+            }
+            let top = [
+                (-1.0, 0.12),
+                (-0.62, 0.62),
+                (-0.2, 0.42),
+                (0.0, 1.0),
+                (0.2, 0.42),
+                (0.62, 0.62),
+                (1.0, 0.12),
+            ];
+            let under = [(0.8, -0.3), (-0.8, -0.3)];
+            top.iter()
+                .chain(&under)
+                .map(|&(a, b)| p + across * (a * w) + up * (b * h))
+                .collect()
+        })
+        .collect();
+    sweep(&rings, false)
+}
+
+/// A line in `n` smooth steps through `points`.
+pub(super) fn smooth<const N: usize>(points: [Vec2; N], n: usize) -> Vec<Vec2> {
+    (0..=n)
+        .map(|i| {
+            let t = i as f32 / n as f32 * (N - 1) as f32;
+            let k = (t as usize).min(N - 2);
+            let f = t - k as f32;
+            let at = |i: isize| points[(k as isize + i).clamp(0, N as isize - 1) as usize];
+            let (a, b, c, d) = (at(-1), at(0), at(1), at(2));
+            let (m, q) = ((c - a) * 0.5, (d - b) * 0.5);
+            let (f2, f3) = (f * f, f * f * f);
+            b * (2.0 * f3 - 3.0 * f2 + 1.0)
+                + m * (f3 - 2.0 * f2 + f)
+                + c * (3.0 * f2 - 2.0 * f3)
+                + q * (f3 - f2)
+        })
+        .collect()
 }
 
 /// A circle's corners.
@@ -283,30 +608,32 @@ fn scaled<const N: usize>(unit: [(f32, f32); N], tall: f32, out: f32) -> Vec<Vec
         .collect()
 }
 
-/// A full cornice: bed moulding, corona and cyma under a sloped top.
+/// A full cornice: bed moulding, corona and cyma under a sloped top. Its
+/// dentils stand on the band from 0.18 to 0.3 of its height, its eggs on the
+/// round from there to 0.4, under a corona that starts at 0.42.
 pub(super) fn cornice(tall: f32, out: f32) -> Vec<Vec2> {
-    scaled(
-        [
-            (0.0, 0.0),
-            (0.12, 0.0),
-            (0.12, 0.08),
-            (0.2, 0.11),
-            (0.27, 0.18),
-            (0.31, 0.27),
-            (0.32, 0.34),
-            (0.76, 0.36),
-            (0.76, 0.6),
-            (0.81, 0.62),
-            (0.83, 0.7),
-            (0.89, 0.79),
-            (0.97, 0.85),
-            (1.0, 0.86),
-            (1.0, 0.94),
-            (0.0, 1.0),
-        ],
-        tall,
-        out,
-    )
+    let wave = |t: f32| t * t * (3.0 - 2.0 * t);
+    // A small one has plainer curves.
+    let n = if tall.min(out) < 0.06 { 2 } else { 5 };
+    let mut unit = vec![(0.0, 0.0), (0.1, 0.0), (0.1, 0.045)];
+    unit.extend((1..=n).map(|i| {
+        let t = i as f32 / n as f32;
+        (0.1 + 0.14 * wave(t), 0.045 + 0.115 * t)
+    }));
+    unit.extend([(0.26, 0.16), (0.26, 0.3), (0.29, 0.3)]);
+    unit.extend((1..=n).map(|i| {
+        let (sin, cos) = (PI * 0.5 * i as f32 / n as f32).sin_cos();
+        (0.29 + 0.12 * sin, 0.3 + 0.1 * (1.0 - cos))
+    }));
+    unit.extend([(0.41, 0.42), (0.76, 0.42), (0.76, 0.62), (0.79, 0.625)]);
+    unit.extend((0..=n).map(|i| {
+        let t = i as f32 / n as f32;
+        (0.79 + 0.18 * wave(t), 0.655 + 0.225 * t)
+    }));
+    unit.extend([(1.0, 0.885), (1.0, 0.945), (0.0, 1.0)]);
+    unit.into_iter()
+        .map(|(z, y)| v(if z <= 0.0 { -SINK } else { z * out }, y * tall))
+        .collect()
 }
 
 /// A plain band with a rounded underside.
@@ -375,6 +702,25 @@ pub(super) fn segment(a: f32, f: f32, x: f32) -> f32 {
     let f = f.max(1e-4);
     let r = (a * a + f * f) / (2.0 * f);
     (r * r - x * x).max(0.0).sqrt() - (r - f)
+}
+
+/// Whether a solid fixed at `at` can keep its shape on a wall of this
+/// radius: the wall falls away from it by less than it is sunk in.
+fn stands(solid: &Solid, at: f32, radius: f32) -> bool {
+    let reach = solid.0.iter().fold(0.0f32, |m, p| m.max((p.x - at).abs()));
+    reach * reach < 2.0 * radius * SINK * 0.7
+}
+
+/// Turns a solid built against a flat wall to face out of a curved one at
+/// `at`.
+fn turn(solid: &Solid, at: f32, radius: f32) -> Solid {
+    let turn = Quat::from_rotation_y(at / radius);
+    let vertices = solid
+        .0
+        .iter()
+        .map(|p| turn * Vec3::new(p.x - at, p.y, p.z + radius) - Vec3::Z * radius)
+        .collect();
+    (vertices, solid.1.clone())
 }
 
 /// Bends a solid built against a flat wall round one whose face has this

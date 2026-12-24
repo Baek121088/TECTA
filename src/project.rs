@@ -26,7 +26,15 @@ impl Plugin for ProjectPlugin {
                 EguiPrimaryContextPass,
                 files.after(crate::workspace::WorkspacePass),
             )
-            .add_systems(Last, process.run_if(due));
+            .add_systems(Update, dropped)
+            .add_systems(
+                Last,
+                // An update may close TECTA here; these then finish their work.
+                process
+                    .run_if(due)
+                    .before(crate::script::leave)
+                    .before(crate::connection::close_on_exit),
+            );
     }
 }
 
@@ -34,10 +42,14 @@ impl Plugin for ProjectPlugin {
 enum Action {
     New,
     Save,
-    SaveFromCommand { overwrite: bool },
+    SaveFromCommand {
+        overwrite: bool,
+    },
     Open,
     Recover(&'static str),
     Auto,
+    /// Closes TECTA for its new version, see [`crate::update`].
+    Restart,
 }
 
 #[derive(Resource)]
@@ -69,6 +81,10 @@ pub(crate) struct Project {
     launch: Option<PathBuf>,
     /// The TECTA menu's "AI connection" switch.
     pub(crate) ai: bool,
+    /// "Check for updates" was chosen in that menu.
+    pub(crate) update_ask: bool,
+    /// Its switch to look for updates at every start.
+    pub(crate) update_at_start: bool,
 }
 const INTERVAL: f64 = 120.;
 
@@ -101,6 +117,8 @@ impl Default for Project {
             clean: None,
             launch: None,
             ai: false,
+            update_ask: false,
+            update_at_start: true,
         }
     }
 }
@@ -148,6 +166,13 @@ impl Project {
             .or_else(|| self.selected().ok())
             .unwrap_or_else(untitled);
         let folder = start.parent().map(Path::to_owned).unwrap_or_default();
+        // The last project's folder may be gone.
+        let folder = if save {
+            folder
+        } else {
+            let there = folder.ancestors().find(|f| f.is_dir());
+            there.map(Path::to_owned).unwrap_or(folder)
+        };
         if save {
             // Offer a folder that exists; saving creates it anyway.
             let _ = std::fs::create_dir_all(&folder);
@@ -174,6 +199,10 @@ impl Project {
         self.window = None;
         let Some(file) = files.into_iter().next() else {
             self.then = None;
+            if let Some(why) = dialog::problem() {
+                self.status = why;
+                self.open = true;
+            }
             return;
         };
         match project_path(&file.to_string_lossy()) {
@@ -203,6 +232,12 @@ impl Project {
             FileCommand::Save => self.save(),
             FileCommand::SaveAs => self.browse(true),
         }
+    }
+
+    /// Closes TECTA for its new version, once unsaved edits are dealt with.
+    pub(crate) fn restart(&mut self) {
+        let path = self.active.clone().unwrap_or_else(untitled);
+        self.choose(Action::Restart, path);
     }
 
     /// Items of the menu behind the TECTA wordmark.
@@ -240,21 +275,29 @@ impl Project {
         self.recents = recents;
         if ui
             .button("Autosave and backups…")
-            .on_hover_text("Recover an autosave, open a backup or type a path")
+            .on_hover_text("Get back unsaved work or an earlier version")
             .clicked()
         {
             self.confirm = None;
             self.open = true;
         }
         ui.separator();
-        ui.checkbox(&mut self.ai, "AI connection").on_hover_text(
+        crate::workspace::chrome::checkbox(ui, &mut self.ai, "AI connection").on_hover_text(
             "Let AI programs on this computer read and edit this scene (tecta.exe --mcp)",
         );
+        ui.separator();
+        if ui.button("Check for updates…").clicked() {
+            self.update_ask = true;
+        }
+        crate::workspace::chrome::checkbox(ui, &mut self.update_at_start, "Check at every start")
+            .on_hover_text("TECTA asks GitHub for a newer version, and you before it updates");
     }
 
     fn execute(&mut self, world: &mut World, action: Action, path: &Path) -> Fallible<()> {
-        if matches!(action, Action::New | Action::Open | Action::Recover(_))
-            && world.contains_resource::<crate::commands::ScriptRun>()
+        if matches!(
+            action,
+            Action::New | Action::Open | Action::Recover(_) | Action::Restart
+        ) && world.contains_resource::<crate::commands::ScriptRun>()
         {
             return Err(STOP_FIRST.into());
         }
@@ -271,8 +314,11 @@ impl Project {
         match action {
             Action::New => {
                 document::new_scene(world)?;
-                // Untitled again. Recovery files on disk stay as they are and
-                // the autosave rules protect them as they do after a start.
+                // Untitled again. Unsaved work of an earlier one is kept under
+                // another name, so that this one can be saved by itself.
+                if disk::pending(path) {
+                    disk::set_aside(path)?;
+                }
                 self.active = None;
                 self.path = path.display().to_string();
                 self.previous = None;
@@ -280,7 +326,12 @@ impl Project {
                 self.automatic = true;
                 self.missing.clear();
                 self.status = "New project".into();
-                self.open = disk::pending(path);
+                self.open = false;
+                return Ok(());
+            }
+            Action::Restart => {
+                crate::update::finish(world, self.active.as_deref())?;
+                self.open = false;
                 return Ok(());
             }
             Action::Open | Action::Recover(_) => {
@@ -330,7 +381,7 @@ impl Project {
                 self.clean = self.previous.map(|hash| (hash, dir.to_owned()));
             }
             Action::Recover(_) => self.clean = None,
-            Action::New | Action::Auto => {}
+            Action::New | Action::Auto | Action::Restart => {}
         }
         if !matches!(action, Action::Auto) {
             self.active = Some(path.to_owned());
@@ -389,10 +440,7 @@ fn unsaved_since(world: &mut World, clean: Option<&(u64, PathBuf)>) -> bool {
 pub(crate) fn launch_path(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<PathBuf> {
     args.find_map(|arg| {
         let path = PathBuf::from(arg);
-        let project = path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("tecta"));
-        project.then(|| std::path::absolute(&path).unwrap_or(path))
+        is_project(&path).then(|| std::path::absolute(&path).unwrap_or(path))
     })
 }
 
@@ -440,7 +488,7 @@ pub(crate) fn open_at_start(app: &mut App, path: PathBuf) {
     app.world_mut().resource_mut::<Project>().launch = Some(path);
 }
 
-/// A typed path as the Project files panel takes it.
+/// A path as text, as the project files take it.
 pub(crate) fn project_path(text: &str) -> Fallible<PathBuf> {
     let mut p = PathBuf::from(text.trim());
     if p.file_name().is_none() || p.is_dir() {
@@ -449,10 +497,7 @@ pub(crate) fn project_path(text: &str) -> Fallible<PathBuf> {
     if p.extension().is_none() {
         p.set_extension("tecta");
     }
-    if !p
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("tecta"))
-    {
+    if !is_project(&p) {
         return Err("Choose a .tecta file".into());
     }
     std::path::absolute(p).map_err(|e| e.to_string())
@@ -545,8 +590,10 @@ fn process(world: &mut World) {
                 project.active.clone().unwrap_or_else(untitled),
             )
         });
-        if matches!(action, Action::New | Action::Open | Action::Recover(_))
-            && !std::mem::take(&mut project.agreed)
+        if matches!(
+            action,
+            Action::New | Action::Open | Action::Recover(_) | Action::Restart
+        ) && !std::mem::take(&mut project.agreed)
             && unsaved_since(world, project.clean.as_ref())
         {
             project.confirm = Some((action, path));
@@ -563,11 +610,16 @@ fn process(world: &mut World) {
         }
         if result.is_ok() && !matches!(action, Action::Auto | Action::New) {
             project.confirm = None;
+            // Stays only to offer newer unsaved work of what was opened.
+            project.open =
+                matches!(action, Action::Open) && disk::pending(&path) && project.request.is_none();
         }
         match result {
             // Baseline the new scene next frame, exactly as after app start, so
             // it creates no autosave until edited.
             Ok(()) if matches!(action, Action::New) => project.next = 0.,
+            // TECTA is closing.
+            Ok(()) if matches!(action, Action::Restart) => {}
             Ok(()) => {
                 if (!matches!(action, Action::Auto) || project.previous != before)
                     && let Err(e) = disk::remember(&path)
@@ -617,6 +669,153 @@ fn tell(ctx: &egui::Context, p: &mut Project, glass: &mut crate::glass::GlassSur
     ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
 }
 
+/// Opens a project file dropped on the window.
+fn dropped(mut files: MessageReader<bevy::window::FileDragAndDrop>, mut project: ResMut<Project>) {
+    for event in files.read() {
+        if let bevy::window::FileDragAndDrop::DroppedFile { path_buf, .. } = event
+            && is_project(path_buf)
+        {
+            project.path = path_buf.display().to_string();
+            project.choose(Action::Open, path_buf.clone());
+        }
+    }
+}
+
+/// Whether `path` is named like a TECTA project.
+pub(crate) fn is_project(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("tecta"))
+}
+
+impl Project {
+    /// Asks what to do about unsaved edits, or a file in the way.
+    fn question(&mut self, ui: &mut egui::Ui, action: Action, path: &Path) {
+        let saving = matches!(action, Action::Save);
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        ui.strong(if saving {
+            format!("Replace {name}?")
+        } else {
+            "Save your changes first?".to_owned()
+        });
+        ui.weak(match action {
+            Action::Save => "A project with this name is there already.".to_owned(),
+            Action::New => "What you have not saved is lost in a new project.".to_owned(),
+            Action::Restart => "What you have not saved is lost when TECTA restarts.".to_owned(),
+            _ => format!("What you have not saved is lost when {name} opens."),
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if !saving && ui.button("Save first").clicked() {
+                self.then = self.confirm.take();
+                self.save();
+            }
+            if ui
+                .button(if saving { "Replace" } else { "Don't save" })
+                .clicked()
+            {
+                self.request = self.confirm.take();
+                self.agreed = true;
+            }
+            if ui.button("Cancel").clicked() {
+                self.confirm = None;
+                self.then = None;
+                self.open = false;
+            }
+        });
+    }
+
+    /// Offers the work an autosave holds that the project file does not.
+    fn recovery(&mut self, ui: &mut egui::Ui, path: &Path) {
+        let autosave = disk::sidecar(path, "autosave");
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        ui.strong("Continue where you left off?");
+        let age = disk::age(&autosave).unwrap_or_default();
+        ui.weak(format!("TECTA kept unsaved work of “{name}” from {age}."));
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui.button("Continue").clicked() {
+                self.choose(Action::Recover("autosave"), path.to_owned());
+            }
+            let saved = path.is_file();
+            if ui
+                .button(if saved {
+                    "Use the saved one"
+                } else {
+                    "Start new"
+                })
+                .on_hover_text("The unsaved work is put aside, not deleted")
+                .clicked()
+            {
+                match disk::set_aside(path) {
+                    Ok(()) => {
+                        self.automatic = true;
+                        self.open = false;
+                        self.status.clear();
+                        if saved && self.active.as_deref() != Some(path) {
+                            self.choose(Action::Open, path.to_owned());
+                        }
+                    }
+                    Err(e) => self.status = e,
+                }
+            }
+            if ui.button("Open another…").clicked() {
+                self.browse(false);
+            }
+        });
+    }
+
+    /// The project in use, its earlier versions and the recent ones.
+    fn overview(&mut self, ui: &mut egui::Ui) {
+        let name = self.active.as_ref().and_then(|p| p.file_stem());
+        let name = name.map_or("Untitled".into(), |n| n.to_string_lossy());
+        ui.strong(name.into_owned());
+        ui.horizontal(|ui| {
+            if ui.button("Open…").clicked() {
+                self.browse(false);
+            }
+            if ui.button("Save").clicked() {
+                self.save();
+            }
+            if ui.button("Save as…").clicked() {
+                self.browse(true);
+            }
+        });
+        if let Ok(path) = self.selected() {
+            for (kind, label) in [
+                ("bak", "Open the version before the last save"),
+                (disk::ASIDE, "Open the unsaved work put aside"),
+            ] {
+                let file = disk::sidecar(&path, kind);
+                if let Some(age) = disk::age(&file)
+                    && ui.button(label).on_hover_text(age).clicked()
+                {
+                    self.choose(Action::Recover(kind), path.clone());
+                }
+            }
+        }
+        if !self.recents.is_empty() {
+            ui.separator();
+            ui.weak("Recent projects");
+            for path in self.recents.clone() {
+                if self.active.as_ref() == Some(&path) {
+                    continue;
+                }
+                let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                if ui
+                    .button(name)
+                    .on_hover_text(path.display().to_string())
+                    .clicked()
+                {
+                    self.path = path.display().to_string();
+                    self.choose(Action::Open, path);
+                }
+            }
+        }
+        ui.separator();
+        crate::workspace::chrome::checkbox(ui, &mut self.automatic, "Autosave every 2 minutes");
+    }
+}
+
 fn files(
     mut contexts: EguiContexts,
     mut project: ResMut<Project>,
@@ -651,90 +850,22 @@ fn files(
     let closable = !p.selected().is_ok_and(|path| disk::pending(&path));
     let frame = crate::workspace::chrome::safe_window(ctx, "Project files", 500.0, closable)
         .open(&mut open)
-        .default_width(470.)
+        .default_width(400.)
         .frame(crate::workspace::chrome::glass_window_frame())
         .show(ctx, |ui| {
-            ui.label(
-                p.active
-                    .as_ref()
-                    .map_or("Untitled".into(), |path| path.display().to_string()),
-            );
-            if ui
-                .add(
-                    egui::TextEdit::singleline(&mut p.path)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Path to .tecta project"),
-                )
-                .changed()
-            {
-                p.confirm = None;
-            }
-            match p.selected() {
-                Ok(path) => {
-                    if disk::pending(&path) {
-                        ui.strong("Newer autosave available");
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("Browse…").clicked() {
-                            p.browse(false);
-                        }
-                        if ui.button("Open").clicked() {
-                            p.choose(Action::Open, path.clone());
-                        }
-                        if ui.button("Save here").clicked() {
-                            p.choose(Action::Save, path.clone());
-                        }
-                        for (kind, label) in
-                            [("autosave", "Recover autosave"), ("bak", "Open backup")]
-                        {
-                            if disk::sidecar(&path, kind).is_file() && ui.button(label).clicked() {
-                                p.choose(Action::Recover(kind), path.clone());
-                            }
-                        }
-                    });
-                }
-                Err(e) => {
-                    ui.label(e);
-                }
-            }
+            let selected = p.selected().ok();
             if let Some((action, path)) = p.confirm.clone() {
-                ui.label(if matches!(action, Action::Save) {
-                    "Replace the existing project?"
-                } else {
-                    "This scene has unsaved edits."
-                });
-                if matches!(action, Action::New) {
-                    ui.label("New empty project");
-                } else {
-                    ui.label(path.display().to_string());
-                }
-                ui.horizontal(|ui| {
-                    let saving = matches!(action, Action::Save);
-                    if !saving
-                        && ui
-                            .button("Save first")
-                            .on_hover_text("Save this scene, then go on")
-                            .clicked()
-                    {
-                        p.then = p.confirm.take();
-                        p.save();
-                    }
-                    if ui
-                        .button(if saving { "Replace" } else { "Don't save" })
-                        .clicked()
-                    {
-                        p.request = p.confirm.take();
-                        p.agreed = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        p.confirm = None;
-                        p.then = None;
-                    }
-                });
+                p.question(ui, action, &path);
+            } else if let Some(path) =
+                selected.filter(|path| !p.owns_recovery && disk::pending(path))
+            {
+                p.recovery(ui, &path);
+            } else {
+                p.overview(ui);
             }
-            ui.separator();
-            ui.checkbox(&mut p.automatic, "Autosave every 2 minutes");
-            ui.label(&p.status);
+            if !p.status.is_empty() {
+                ui.label(&p.status);
+            }
             if !p.missing.is_empty() {
                 ui.label("Place missing files in the project's assets folder and reopen.");
                 egui::ScrollArea::vertical()
@@ -746,7 +877,7 @@ fn files(
                     });
             }
         });
-    p.open = open;
+    p.open &= open;
     if let Some(frame) = frame {
         glass.push_logical(
             frame.response.rect,

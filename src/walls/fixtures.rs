@@ -17,17 +17,61 @@ use super::geometry::MeshData;
 use super::openings::{self, Cut, Frame, Opening, OpeningFrame};
 use super::{Face, Wall, build_mesh};
 use crate::history::{Change, History, ObjectSnapshot, Transaction};
+use crate::ornament::joinery::{self, Design, Stuff};
 use crate::scene::{ObjectId, ObjectIds};
 use crate::selection::{SelectRequest, Selected};
 
 #[derive(Resource, Default)]
 pub(crate) struct FixtureAssets {
+    paint: Handle<StandardMaterial>,
+    pane: Handle<StandardMaterial>,
+    stone: Handle<StandardMaterial>,
+    iron: Handle<StandardMaterial>,
+    cloth: Handle<StandardMaterial>,
     pub frame: Handle<StandardMaterial>,
     pub glass: Handle<StandardMaterial>,
 }
 
+impl FixtureAssets {
+    fn of(&self, stuff: Stuff) -> Handle<StandardMaterial> {
+        match stuff {
+            Stuff::Wood => &self.paint,
+            Stuff::Glass => &self.pane,
+            Stuff::Stone => &self.stone,
+            Stuff::Metal => &self.iron,
+            Stuff::Cloth => &self.cloth,
+        }
+        .clone()
+    }
+}
+
 fn create_assets(mut commands: Commands, mut materials: ResMut<Assets<StandardMaterial>>) {
+    let mut plain = |color: Color, rough: f32, metallic: f32| {
+        materials.add(StandardMaterial {
+            base_color: color,
+            perceptual_roughness: rough,
+            metallic,
+            reflectance: 0.4,
+            ..default()
+        })
+    };
+    let paint = plain(Color::srgb(0.9, 0.89, 0.85), 0.45, 0.0);
+    let stone = plain(Color::srgb(0.8, 0.74, 0.62), 0.9, 0.0);
+    let iron = plain(Color::srgb(0.07, 0.07, 0.075), 0.5, 0.2);
+    let cloth = plain(Color::srgb(0.86, 0.82, 0.73), 0.95, 0.0);
     commands.insert_resource(FixtureAssets {
+        paint,
+        stone,
+        iron,
+        cloth,
+        // What it mirrors shows in full; the room behind only a little dimmer.
+        pane: materials.add(StandardMaterial {
+            base_color: Color::srgba(0.016, 0.022, 0.02, 0.3),
+            alpha_mode: AlphaMode::Premultiplied,
+            perceptual_roughness: 0.04,
+            reflectance: 0.6,
+            ..default()
+        }),
         frame: materials.add(StandardMaterial {
             base_color: Color::srgb(0.42, 0.31, 0.22),
             perceptual_roughness: 0.72,
@@ -51,6 +95,8 @@ pub struct WallFixturesPlugin;
 impl Plugin for WallFixturesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<FixtureEdit>()
+            .init_resource::<Sliding>()
+            .add_systems(Update, slide.in_set(super::WallInputSystems))
             .add_systems(Startup, create_assets)
             .add_systems(
                 PostUpdate,
@@ -211,6 +257,8 @@ pub struct WallFixture {
     /// Local anchor offset (along, up, outward) applied when seating imported
     /// asset children in the opening.
     pub anchor: Vec3,
+    /// What stands in the opening, in place of a plain frame and leaf.
+    pub design: Option<Design>,
 }
 
 impl WallFixture {
@@ -231,6 +279,7 @@ impl WallFixture {
             swing: 0.0,
             imported: false,
             anchor: Vec3::ZERO,
+            design: None,
         }
     }
 
@@ -251,6 +300,7 @@ impl WallFixture {
             swing: 35.0,
             imported: false,
             anchor: Vec3::ZERO,
+            design: None,
         }
     }
 
@@ -271,13 +321,35 @@ impl WallFixture {
             swing: 0.0,
             imported: true,
             anchor: meta.anchor,
+            design: None,
         }
+    }
+
+    /// A design at the size it comes in.
+    pub fn designed(host: ObjectId, level: u64, at: f32, front: Face, design: Design) -> Self {
+        let [width, height, sill] = design.size();
+        Self {
+            width,
+            height,
+            sill,
+            front,
+            design: Some(design),
+            ..Self::window(host, level, at)
+        }
+    }
+
+    /// What a design has to know of its wall: how thick it is, and how far
+    /// what covers its front stands out behind the window's stone.
+    pub fn depths(&self, wall: &Wall) -> [f32; 2] {
+        // The brackets hang so far below the sill.
+        let foot = self.sill - 0.27;
+        [wall.thickness, wall.detail.cover(self.front, foot)]
     }
 
     /// Wall opening cut derived purely from this fixture's architectural data
     /// (or custom opening metadata for imported assets), never from mesh bounds.
     pub fn as_opening(&self) -> Opening {
-        Opening {
+        let mut opening = Opening {
             enabled: true,
             at: self.at,
             width: self.width.max(0.1),
@@ -287,6 +359,18 @@ impl WallFixture {
             front: self.front,
             count: 1,
             ..default()
+        };
+        if let Some(design) = &self.design {
+            design.cut(Vec2::new(opening.width, opening.height), &mut opening);
+        }
+        opening
+    }
+
+    /// Puts its size right for its design, after it was `was`.
+    pub(crate) fn fit(&mut self, was: Vec2) {
+        if let Some(design) = &self.design {
+            let size = design.fit(was, Vec2::new(self.width, self.height));
+            (self.width, self.height) = size.into();
         }
     }
 
@@ -347,7 +431,50 @@ pub(crate) struct FixtureParts {
 }
 
 #[derive(Component)]
-struct FixturePartMesh;
+pub(crate) struct FixturePartMesh;
+
+/// The meshes of a [`Design`] other than the first, which is the object's own.
+#[derive(Component)]
+pub(crate) struct DesignParts(Vec<Entity>);
+
+/// Meshes of designs in use: a street has many windows of one kind.
+#[derive(Default)]
+pub(crate) struct Made(Vec<(MadeKey, Vec<(Stuff, Handle<Mesh>)>)>);
+type MadeKey = (&'static str, Vec<u32>);
+
+impl Made {
+    fn of(
+        &mut self,
+        design: &Design,
+        fixture: &WallFixture,
+        [deep, cover]: [f32; 2],
+        meshes: &mut Assets<Mesh>,
+    ) -> Vec<(Stuff, Handle<Mesh>)> {
+        let mut numbers = design.numbers();
+        numbers.extend([fixture.width, fixture.height, deep, cover, fixture.swing]);
+        let key = (
+            design.key(),
+            numbers.iter().map(|n| n.to_bits()).collect::<Vec<_>>(),
+        );
+        if let Some(i) = self.0.iter().position(|(k, _)| *k == key) {
+            let row = self.0.remove(i);
+            let made = row.1.clone();
+            self.0.push(row);
+            return made;
+        }
+        let size = Vec2::new(fixture.width.max(0.1), fixture.height.max(0.1));
+        let made: Vec<_> = design
+            .meshes(size, [deep, cover], fixture.swing)
+            .into_iter()
+            .map(|(stuff, data)| (stuff, meshes.add(build_mesh(data))))
+            .collect();
+        if self.0.len() >= 24 {
+            self.0.remove(0);
+        }
+        self.0.push((key, made.clone()));
+        made
+    }
+}
 
 /// Appends an axis-aligned closed box `[min, max]` with outward normals and
 /// metre-scale UVs to `mesh`.
@@ -591,12 +718,41 @@ fn placement(frame: &Frame, cut: &Cut, fixture: &WallFixture) -> Option<Transfor
     })
 }
 
+/// Where `fixture` would sit in a wall, or why there is no room for it.
+pub(crate) fn seat(
+    frame: &OpeningFrame,
+    wall: &Wall,
+    fixture: &WallFixture,
+) -> Result<Transform, openings::NoRoom> {
+    let cuts = openings::try_fit(frame, &wall.openings, &fixture.as_opening())?;
+    cuts.first()
+        .and_then(|cut| placement(&frame.frame, cut, fixture))
+        .ok_or(openings::NoRoom::Edge)
+}
+
+/// Where `fixture` would be on the face it is held over (a point of it and
+/// the direction out), room or not.
+pub(crate) fn loose_seat(
+    frame: &Frame,
+    fixture: &WallFixture,
+    (point, normal): (Vec3, Vec3),
+) -> Transform {
+    let y = frame.lo + fixture.sill.max(0.0) + fixture.height.max(0.1) * 0.5;
+    let rotation = Quat::from_mat3(&Mat3::from_cols(
+        Vec3::Y.cross(normal).normalize_or(Vec3::X),
+        Vec3::Y,
+        normal,
+    ));
+    let centre = point.with_y(y) - normal * (frame.thickness * 0.5 - 0.01);
+    Transform::from_translation(centre + rotation * fixture.anchor).with_rotation(rotation)
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn sync_fixtures(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     assets: Res<FixtureAssets>,
-    walls: Query<(&ObjectId, &Wall, Ref<OpeningFrame>)>,
+    walls: Query<(&ObjectId, Ref<Wall>, Ref<OpeningFrame>)>,
     mut removed_walls: RemovedComponents<Wall>,
     mut fixtures: Query<(
         Entity,
@@ -604,18 +760,20 @@ pub(crate) fn sync_fixtures(
         Ref<WallFixture>,
         &mut Transform,
         Option<&FixtureParts>,
+        Option<&DesignParts>,
     )>,
+    mut made: Local<Made>,
 ) {
     let wall_removed = removed_walls.read().count() > 0;
     let mut dirty_hosts = HashSet::new();
     let mut host_map: HashMap<ObjectId, (&Wall, &OpeningFrame)> = HashMap::new();
     for (id, wall, frame) in &walls {
-        if frame.is_changed() {
+        if frame.is_changed() || wall.is_changed() {
             dirty_hosts.insert(*id);
         }
-        host_map.insert(*id, (wall, frame.into_inner()));
+        host_map.insert(*id, (wall.into_inner(), frame.into_inner()));
     }
-    for (entity, id, fixture, mut transform, parts) in &mut fixtures {
+    for (entity, id, fixture, mut transform, parts, designed) in &mut fixtures {
         let needs_sync =
             fixture.is_changed() || wall_removed || dirty_hosts.contains(&fixture.host);
         if !needs_sync {
@@ -629,6 +787,10 @@ pub(crate) fn sync_fixtures(
         let Some((wall, xform)) = fitted else {
             // Host wall missing or too short: keep fixture data non-destructively,
             // remove generated meshes until the host can accommodate it again.
+            for part in designed.iter().flat_map(|d| &d.0) {
+                commands.entity(*part).try_despawn();
+            }
+            commands.entity(entity).remove::<DesignParts>();
             if !fixture.imported {
                 commands
                     .entity(entity)
@@ -649,6 +811,47 @@ pub(crate) fn sync_fixtures(
         if fixture.imported {
             continue;
         }
+        for part in designed.iter().flat_map(|d| &d.0) {
+            commands.entity(*part).try_despawn();
+        }
+        if let Some(design) = &fixture.design {
+            if let Some(parts) = parts {
+                commands.entity(parts.leaf).try_despawn();
+                if let Some(glass) = parts.glass {
+                    commands.entity(glass).try_despawn();
+                }
+                commands.entity(entity).remove::<FixtureParts>();
+            }
+            let mut pieces = Vec::new();
+            let depths = fixture.depths(wall);
+            for (stuff, mesh) in made.of(design, &fixture, depths, &mut meshes) {
+                let material = MeshMaterial3d(assets.of(stuff));
+                if stuff == Stuff::Wood {
+                    let mut own = commands.entity(entity);
+                    own.insert(Mesh3d(mesh));
+                    if parts.is_some() || designed.is_none() {
+                        own.insert(material);
+                    }
+                    continue;
+                }
+                let mut piece = commands.spawn((
+                    Name::new(stuff.label()),
+                    FixturePartMesh,
+                    stuff,
+                    Mesh3d(mesh),
+                    material,
+                    Visibility::Inherited,
+                    ChildOf(entity),
+                ));
+                if stuff == Stuff::Glass {
+                    piece.insert(bevy::light::NotShadowCaster);
+                }
+                pieces.push(piece.id());
+            }
+            commands.entity(entity).insert(DesignParts(pieces));
+            continue;
+        }
+        commands.entity(entity).remove::<DesignParts>();
         let frame_handle = meshes.add(build_mesh(frame_mesh(&fixture, wall.thickness)));
         let leaf_handle = meshes.add(build_mesh(leaf_mesh(&fixture, wall.thickness)));
         let glass_data = glass_mesh(&fixture, wall.thickness);
@@ -706,6 +909,184 @@ pub(crate) fn sync_fixtures(
     }
 }
 
+/// A placed window or door that the pointer moves over its wall.
+#[derive(Resource, Default)]
+pub(crate) struct Sliding(Option<Slide>);
+
+struct Slide {
+    entity: Entity,
+    id: ObjectId,
+    before: WallFixture,
+    press: Vec2,
+    moved: bool,
+    /// Where it was held, along the wall and up.
+    grab: (f32, f32),
+    plane: (Vec3, Vec3),
+}
+
+impl Sliding {
+    pub fn active(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+/// Drags windows and doors along and up their wall: those that are selected
+/// with the Select tool, any with the Opening tool. Ctrl moves freely.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn slide(
+    (mouse, keys): (Res<ButtonInput<MouseButton>>, Res<ButtonInput<KeyCode>>),
+    egui_input: Res<bevy_egui::input::EguiWantsInput>,
+    tool: Res<super::EditorTool>,
+    snapping: Res<crate::snapping::Snapping>,
+    lock: Res<openings::SillLock>,
+    region: Res<crate::camera::ViewportRegion>,
+    (window, mut events, mut position): (
+        Single<(Entity, &Window), With<bevy::window::PrimaryWindow>>,
+        MessageReader<bevy::window::WindowEvent>,
+        Local<Option<Vec2>>,
+    ),
+    camera: Single<(&Camera, &GlobalTransform), With<crate::camera::ViewportCamera>>,
+    mut sliding: ResMut<Sliding>,
+    mut history: ResMut<History>,
+    mut ghosts: ResMut<crate::ghost::Ghosts>,
+    mut select: MessageWriter<SelectRequest>,
+    mut ray_cast: bevy::picking::mesh_picking::ray_cast::MeshRayCast,
+    (drawn, parents): (Query<&InheritedVisibility>, Query<&ChildOf>),
+    walls: Query<(&ObjectId, &Wall, &OpeningFrame)>,
+    mut fixtures: Query<(&ObjectId, &mut WallFixture, Has<Selected>)>,
+) {
+    use super::EditorTool;
+    let (window_id, window) = *window;
+    let buttons = crate::selection::pointer_buttons(window_id, &mut position, events.read());
+    let usable = matches!(*tool, EditorTool::Select | EditorTool::Opening);
+    let (camera, view) = *camera;
+    if let Some(mut held) = sliding.0.take() {
+        let Ok((_, mut fixture, _)) = fixtures.get_mut(held.entity) else {
+            return;
+        };
+        if !usable || keys.just_pressed(KeyCode::Escape) || !window.focused {
+            fixture.set_if_neq(held.before);
+            return;
+        }
+        let released = buttons.release.is_some() || !mouse.pressed(MouseButton::Left);
+        let pointer = buttons.release.or(window.cursor_position());
+        held.moved |= pointer.is_some_and(|p| p.distance(held.press) > 4.0);
+        let host = walls.iter().find(|(id, ..)| **id == held.before.host);
+        let on_wall = pointer
+            .and_then(|p| camera.viewport_to_world(view, p).ok())
+            .and_then(|ray| {
+                let (at, out) = held.plane;
+                let d = ray.intersect_plane(at, InfinitePlane3d::new(out))?;
+                host?.2.locate(ray.get_point(d))
+            });
+        if held.moved
+            && let (Some((_, wall, frame)), Some((_, t, y))) = (host, on_wall)
+        {
+            let step = snapping
+                .translate_step()
+                .filter(|_| !crate::snapping::bypass_held(&keys));
+            // The others on the wall; its own hole is no obstacle.
+            let mut frame = frame.clone();
+            frame.cuts.retain(|c| c.fixture != Some(held.id));
+            let mut next = held.before.clone();
+            next.at = held.before.at + t - held.grab.0;
+            if let Some(step) = step {
+                next.at = crate::snapping::snap(next.at, step);
+            }
+            if next.kind == FixtureKind::Window && lock.0.is_none() {
+                let want = held.before.sill + y - held.grab.1;
+                next.sill = frame.sill(want, next.height, step, None);
+            }
+            match seat(&frame, wall, &next) {
+                Ok(_) => {
+                    ghosts.say(
+                        crate::ghost::Fit::Snapped,
+                        format!("{:.2} m along  ·  sill {:.2} m", next.at, next.sill),
+                    );
+                    fixture.set_if_neq(next);
+                }
+                Err(why) => ghosts.say(crate::ghost::Fit::Blocked, why.label()),
+            }
+        }
+        if !released {
+            sliding.0 = Some(held);
+        } else if *fixture != held.before {
+            history.record(Transaction::new(
+                format!("Move {}", held.before.kind.label().to_lowercase()),
+                vec![Change::Fixture {
+                    id: held.id,
+                    before: held.before,
+                    after: fixture.clone(),
+                }],
+            ));
+        }
+        return;
+    }
+    let Some(press) = buttons.press.filter(|p| {
+        usable
+            && mouse.pressed(MouseButton::Left)
+            && !crate::selection::toggle_held(&keys)
+            && !egui_input.wants_any_pointer_input()
+            && !mouse.any_pressed([MouseButton::Right, MouseButton::Middle])
+            && region
+                .0
+                .is_some_and(|r| r.as_rect().contains(*p * window.scale_factor()))
+    }) else {
+        return;
+    };
+    let Ok(ray) = camera.viewport_to_world(view, press) else {
+        return;
+    };
+    let visible = |e: Entity| drawn.get(e).is_ok_and(|v| v.get());
+    let settings = bevy::picking::mesh_picking::ray_cast::MeshRayCastSettings::default()
+        .with_filter(&visible)
+        .always_early_exit();
+    let Some(hit) = ray_cast.cast_ray(ray, &settings).first().map(|h| h.0) else {
+        return;
+    };
+    let Some(entity) = std::iter::once(hit)
+        .chain(parents.iter_ancestors(hit))
+        .find(|e| fixtures.contains(*e))
+    else {
+        return;
+    };
+    let Ok((id, fixture, selected)) = fixtures.get(entity) else {
+        return;
+    };
+    let Some((_, _, frame)) = walls.iter().find(|(id, ..)| **id == fixture.host) else {
+        return;
+    };
+    if !selected && *tool == EditorTool::Select {
+        return;
+    }
+    let out = frame.frame.normal(fixture.front, fixture.at);
+    let Some(at) = frame.frame.point(fixture.front, fixture.at) else {
+        return;
+    };
+    let plane = (Vec3::new(at.x, 0.0, at.y), out);
+    let Some((_, t, y)) = ray
+        .intersect_plane(plane.0, InfinitePlane3d::new(out))
+        .and_then(|d| frame.locate(ray.get_point(d)))
+    else {
+        return;
+    };
+    if !selected {
+        select.write(SelectRequest {
+            target: Some(entity),
+            toggle: false,
+        });
+    }
+    sliding.0 = Some(Slide {
+        entity,
+        id: *id,
+        before: fixture.clone(),
+        press,
+        moved: false,
+        grab: (t, y),
+        plane,
+    });
+}
+
 /// Tracks an in-progress live inspector edit on a [`WallFixture`] so one drag
 /// records one undoable [`Change::Fixture`] transaction.
 #[derive(Resource, Default)]
@@ -725,6 +1106,9 @@ fn panel(
     mut glass: ResMut<crate::glass::GlassSurfaces>,
     walls: Query<(&ObjectId, &Wall, &Selected)>,
     mut fixtures: Query<(&ObjectId, &mut WallFixture, Option<&Selected>)>,
+    slots: Query<(Entity, &ObjectId, Option<&crate::materials::MaterialSlots>), With<WallFixture>>,
+    mut library: ResMut<crate::materials::MaterialLibrary>,
+    mut lock: ResMut<openings::SillLock>,
 ) -> Result {
     if capture.hiding() {
         return Ok(());
@@ -764,108 +1148,143 @@ fn panel(
     let mut active = false;
     let mut next_value: Option<(ObjectId, WallFixture)> = None;
     let mut spawn_kind: Option<(ObjectId, Wall, FixtureKind)> = None;
+    let mut style: Option<(ObjectId, Option<Design>)> = None;
 
-    let frame = crate::workspace::chrome::safe_window(egui_ctx, "Windows & doors", 314.0, false)
-        .frame(crate::workspace::chrome::glass_window_frame())
-        .default_width(284.)
-        .resizable(false)
-        .show(egui_ctx, |ui| {
-            if let Some((wall_id, wall)) = selected_wall {
-                ui.label("Attach to selected wall");
-                ui.horizontal(|ui| {
-                    if ui.button("+ Window").clicked() {
-                        spawn_kind = Some((wall_id, wall, FixtureKind::Window));
+    crate::workspace::docks::settings(egui_ctx, &mut glass, "Windows & doors", 314.0, |ui| {
+        if let Some((wall_id, wall)) = selected_wall {
+            ui.label("Attach to selected wall");
+            ui.horizontal(|ui| {
+                if ui.button("+ Window").clicked() {
+                    spawn_kind = Some((wall_id, wall, FixtureKind::Window));
+                }
+                if ui.button("+ Door").clicked() {
+                    spawn_kind = Some((wall_id, wall, FixtureKind::Door));
+                }
+            });
+        }
+        if let Some((id, current, _)) = &selected_fixture {
+            let mut draft = current.clone();
+            ui.horizontal(|ui| {
+                for kind in FixtureKind::ALL {
+                    if ui
+                        .selectable_label(draft.kind == kind, kind.label())
+                        .clicked()
+                        && draft.kind != kind
+                    {
+                        draft.kind = kind;
+                        if kind == FixtureKind::Door {
+                            draft.sill = 0.0;
+                            draft.design = None;
+                        }
                     }
-                    if ui.button("+ Door").clicked() {
-                        spawn_kind = Some((wall_id, wall, FixtureKind::Door));
-                    }
-                });
+                }
+                if draft.imported {
+                    ui.weak("Imported");
+                }
+            });
+            if !draft.imported && draft.kind == FixtureKind::Window {
+                let label = |d: Option<Design>| d.map_or("Plain", |d| d.label());
+                egui::ComboBox::from_id_salt("fixture_design")
+                    .selected_text(label(draft.design))
+                    .show_ui(ui, |ui| {
+                        let all = Design::all().into_iter().map(Some);
+                        for d in std::iter::once(None).chain(all) {
+                            let same = d.map(|d| d.key()) == draft.design.map(|d| d.key());
+                            if ui.selectable_label(same, label(d)).clicked() && !same {
+                                style = Some((*id, d));
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("What stands in the opening");
             }
-            if let Some((id, current, _)) = &selected_fixture {
-                let mut draft = current.clone();
+            ui.separator();
+            crate::workspace::chrome::properties("fixture_fields").show(ui, |ui| {
+                let mut drag = |ui: &mut egui::Ui,
+                                label: &str,
+                                val: &mut f32,
+                                range: std::ops::RangeInclusive<f32>,
+                                speed: f64,
+                                suffix: &str| {
+                    ui.label(label);
+                    let r = ui.add_sized(
+                        crate::workspace::chrome::field(ui),
+                        egui::DragValue::new(val)
+                            .range(range)
+                            .speed(speed)
+                            .suffix(suffix)
+                            .max_decimals(3),
+                    );
+                    active |= r.dragged() || r.has_focus();
+                    ui.end_row();
+                };
+                drag(ui, "Along", &mut draft.at, 0.0..=1000.0, 0.02, " m");
+                drag(ui, "Width", &mut draft.width, 0.2..=20.0, 0.02, " m");
+                drag(ui, "Height", &mut draft.height, 0.2..=20.0, 0.02, " m");
+                drag(ui, "Sill", &mut draft.sill, 0.0..=20.0, 0.02, " m");
+                if draft.kind == FixtureKind::Window {
+                    ui.label("");
+                    crate::workspace::chrome::padlock(ui, &mut lock, draft.sill, true);
+                    ui.end_row();
+                }
+                let plain = draft.design.is_none();
+                if plain {
+                    drag(ui, "Depth", &mut draft.depth, 0.0..=2.0, 0.01, " m");
+                    drag(ui, "Align", &mut draft.align, -1.0..=1.0, 0.005, " m");
+                }
+                if !draft.imported && plain {
+                    drag(ui, "Frame", &mut draft.frame_width, 0.02..=0.3, 0.005, " m");
+                }
+                ui.label("Front face");
                 ui.horizontal(|ui| {
-                    for kind in FixtureKind::ALL {
-                        if ui
-                            .selectable_label(draft.kind == kind, kind.label())
-                            .clicked()
-                            && draft.kind != kind
-                        {
-                            draft.kind = kind;
-                            if kind == FixtureKind::Door {
-                                draft.sill = 0.0;
-                            }
-                        }
-                    }
-                    if draft.imported {
-                        ui.weak("Imported");
+                    for f in [Face::Left, Face::Right] {
+                        ui.selectable_value(&mut draft.front, f, f.label());
                     }
                 });
-                ui.separator();
-                egui::Grid::new("fixture_fields")
-                    .num_columns(2)
-                    .spacing([6.0, 4.0])
-                    .show(ui, |ui| {
-                        let mut drag = |ui: &mut egui::Ui,
-                                        label: &str,
-                                        val: &mut f32,
-                                        range: std::ops::RangeInclusive<f32>,
-                                        speed: f64,
-                                        suffix: &str| {
-                            ui.label(label);
-                            let r = ui.add(
-                                egui::DragValue::new(val)
-                                    .range(range)
-                                    .speed(speed)
-                                    .suffix(suffix)
-                                    .max_decimals(3),
-                            );
-                            active |= r.dragged() || r.has_focus();
-                            ui.end_row();
-                        };
-                        drag(ui, "Along", &mut draft.at, 0.0..=1000.0, 0.02, " m");
-                        drag(ui, "Width", &mut draft.width, 0.2..=20.0, 0.02, " m");
-                        drag(ui, "Height", &mut draft.height, 0.2..=20.0, 0.02, " m");
-                        drag(ui, "Sill", &mut draft.sill, 0.0..=20.0, 0.02, " m");
-                        drag(ui, "Depth", &mut draft.depth, 0.0..=2.0, 0.01, " m");
-                        drag(ui, "Align", &mut draft.align, -1.0..=1.0, 0.005, " m");
-                        if !draft.imported {
-                            drag(ui, "Frame", &mut draft.frame_width, 0.02..=0.3, 0.005, " m");
-                        }
-                        ui.label("Front face");
-                        ui.horizontal(|ui| {
-                            for f in [Face::Left, Face::Right] {
-                                ui.selectable_value(&mut draft.front, f, f.label());
-                            }
-                        });
-                        ui.end_row();
-                        if !draft.imported {
-                            ui.label("Hinge");
-                            ui.horizontal(|ui| {
-                                for h in HingeSide::ALL {
-                                    ui.selectable_value(&mut draft.hinge, h, h.label());
-                                }
-                            });
-                            ui.end_row();
-                            drag(ui, "Swing", &mut draft.swing, -135.0..=135.0, 1.0, "°");
-                        } else {
-                            drag(ui, "Anchor X", &mut draft.anchor.x, -5.0..=5.0, 0.01, " m");
-                            drag(ui, "Anchor Y", &mut draft.anchor.y, -5.0..=5.0, 0.01, " m");
-                            drag(ui, "Anchor Z", &mut draft.anchor.z, -5.0..=5.0, 0.01, " m");
+                ui.end_row();
+                if let Some(design) = draft.design {
+                    if design.opens() {
+                        drag(ui, "Swing", &mut draft.swing, -100.0..=100.0, 1.0, "°");
+                    }
+                } else if !draft.imported {
+                    ui.label("Hinge");
+                    ui.horizontal(|ui| {
+                        for h in HingeSide::ALL {
+                            ui.selectable_value(&mut draft.hinge, h, h.label());
                         }
                     });
-                if draft != *current {
-                    next_value = Some((*id, draft));
+                    ui.end_row();
+                    drag(ui, "Swing", &mut draft.swing, -135.0..=135.0, 1.0, "°");
+                } else {
+                    drag(
+                        ui,
+                        "Shift sideways",
+                        &mut draft.anchor.x,
+                        -5.0..=5.0,
+                        0.01,
+                        " m",
+                    );
+                    drag(ui, "Shift up", &mut draft.anchor.y, -5.0..=5.0, 0.01, " m");
+                    drag(ui, "Shift out", &mut draft.anchor.z, -5.0..=5.0, 0.01, " m");
                 }
+            });
+            if let Some(design) = &mut draft.design {
+                ui.separator();
+                let mut numbers = design.numbers();
+                ui.horizontal_wrapped(|ui| {
+                    for (param, value) in design.params().iter().zip(&mut numbers) {
+                        crate::workspace::ornament_bar::field(ui, param, value);
+                        active |= ui.ctx().egui_is_using_pointer();
+                    }
+                });
+                *design = design.with(&numbers);
             }
-        });
-    if let Some(frame) = frame {
-        glass.push_logical(
-            frame.response.rect,
-            f32::from(crate::workspace::chrome::PANEL_RADIUS),
-            crate::glass::GlassKind::Sheet,
-            egui_ctx.pixels_per_point(),
-        );
-    }
+            draft.fit(Vec2::new(current.width, current.height));
+            if draft != *current {
+                next_value = Some((*id, draft));
+            }
+        }
+    });
 
     if let Some((wall_id, wall, kind)) = spawn_kind {
         let id = ids.next();
@@ -898,6 +1317,34 @@ fn panel(
                 ..default()
             }])],
         ));
+    }
+
+    // A design brings its paint, stone and iron along.
+    if let Some((id, design)) = style
+        && let Some((_, mut current, _)) = fixtures.iter_mut().find(|(k, ..)| **k == id)
+        && let Some((entity, _, painted)) = slots.iter().find(|(_, k, _)| **k == id)
+    {
+        let before = current.clone();
+        current.design = design;
+        let size = Vec2::new(current.width, current.height);
+        current.fit(size);
+        let mut changes = vec![Change::Fixture {
+            id,
+            before,
+            after: current.clone(),
+        }];
+        if let Some(design) = &design {
+            let (after, added) = library.noting(|lib| joinery::materials(design, lib));
+            changes.splice(0..0, added);
+            commands.entity(entity).insert(after.clone());
+            changes.push(Change::Materials {
+                id,
+                before: painted.cloned(),
+                after,
+            });
+        }
+        history.record(Transaction::new("Change window style", changes));
+        return Ok(());
     }
 
     if let Some((id, draft)) = next_value {
@@ -952,8 +1399,8 @@ mod tests {
             .init_resource::<Assets<StandardMaterial>>()
             .init_resource::<FixtureAssets>()
             .insert_resource(WallAssets {
+                pane: default(),
                 material: default(),
-                preview: default(),
                 detail: default(),
             })
             .add_systems(PostUpdate, (rebuild_walls, sync_fixtures).chain());

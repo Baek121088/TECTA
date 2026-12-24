@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     camera::{ViewportCamera, ViewportRegion},
+    ghost::{Fit, GhostStage, Ghosts, Piece},
     history::{Change, History, HistoryRequest, ObjectSnapshot, Transaction},
     levels::{Level, Levels},
     scene::{ObjectId, ObjectIds},
@@ -166,11 +167,36 @@ pub(super) fn building_at(rooms: &[Room], ray: Ray3d) -> Option<&Room> {
 
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<RoofDraw>()
-        .add_systems(Update, draw.in_set(WallInputSystems));
+        .add_systems(Update, draw.in_set(WallInputSystems))
+        .add_systems(
+            PostUpdate,
+            show_ghost.after(super::rebuild).before(GhostStage),
+        );
 }
 
+/// The roof a click would build. It is generated as a real one, kept out of
+/// sight, and shown as a preview.
 #[derive(Component)]
 struct RoofGhost;
+
+fn show_ghost(
+    ghost: Query<(&Mesh3d, Option<&Children>), With<RoofGhost>>,
+    parts: Query<&Mesh3d, Without<RoofGhost>>,
+    mut ghosts: ResMut<Ghosts>,
+) {
+    for (mesh, children) in &ghost {
+        let shapes = std::iter::once(mesh)
+            .chain(
+                children
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| parts.get(*c).ok()),
+            )
+            .map(|m| Piece::Shared(m.0.clone(), Transform::default()))
+            .collect();
+        ghosts.show("roof", Fit::Ready, shapes);
+    }
+}
 
 #[derive(Resource)]
 pub(crate) struct RoofDraw {
@@ -233,7 +259,7 @@ impl RoofDraw {
                     );
                     ui.end_row();
                 };
-                field("Height offset", &mut self.offset, -100., 100., " m");
+                field("Extra height", &mut self.offset, -100., 100., " m");
                 field("Overhang", &mut p.overhang, 0., 10., " m");
                 field("Thickness", &mut self.thickness, 0.01, 10., " m");
                 if p.shape.is_dome() {
@@ -245,14 +271,14 @@ impl RoofDraw {
                     field("Rotation", &mut p.turn, -180., 180., "°");
                 }
             });
-        ui.checkbox(&mut self.link,"Fit to matching wall outline").on_hover_text("Drag across opposite corners of a closed building to follow its walls and ceiling. Hold Ctrl to draw freely.");
+        crate::workspace::chrome::checkbox(ui, &mut self.link,"Fit to matching wall outline").on_hover_text("Drag across opposite corners of a closed building to follow its walls and ceiling. Hold Ctrl to draw freely.");
         if !p.shape.is_dome() {
             inspector::heading(ui, "Trim");
-            ui.checkbox(&mut p.trim.fascia, "Fascia and rake boards");
+            crate::workspace::chrome::checkbox(ui, &mut p.trim.fascia, "Fascia and rake boards");
             if p.shape != Shape::Flat {
-                ui.checkbox(&mut p.trim.ridge, "Ridge and hip caps");
+                crate::workspace::chrome::checkbox(ui, &mut p.trim.ridge, "Ridge and hip caps");
             }
-            ui.checkbox(&mut p.trim.gutters, "Gutters");
+            crate::workspace::chrome::checkbox(ui, &mut p.trim.gutters, "Gutters");
         }
     }
 
@@ -337,7 +363,7 @@ type RoofPointer<'w, 's> = (
     MessageReader<'w, 's, WindowEvent>,
     Local<'s, Option<Vec2>>,
 );
-type Ghosts<'w, 's> =
+type RoofGhosts<'w, 's> =
     Query<'w, 's, (Entity, &'static mut Surface), (With<RoofGhost>, Without<ObjectId>)>;
 
 /// The storeys above the active one may be hidden: goes to the roof's.
@@ -373,8 +399,8 @@ fn draw(
         Query<(Entity, &Surface), With<ObjectId>>,
         MessageWriter<crate::selection::SelectRequest>,
     ),
-    mut ghosts: Ghosts,
-    mut guides: Gizmos,
+    mut ghosts: RoofGhosts,
+    (mut guides, mut previews): (Gizmos, ResMut<Ghosts>),
 ) {
     let (id, win) = *window;
     let buttons = crate::selection::pointer_buttons(id, &mut position, events.read());
@@ -487,7 +513,7 @@ fn draw(
                     draft = Some(state.over(room));
                 }
             } else {
-                state.status = "Click a building, or drag from corner to corner".into();
+                state.status = "Roof".into();
             }
             if !mouse.pressed(MouseButton::Left) && state.press.take().is_some() {
                 if let Some((entity, roof)) = roofed {
@@ -545,7 +571,7 @@ fn draw(
         if !mouse.pressed(MouseButton::Left) && state.anchor.take().is_some() {
             commit = draft.take();
             if commit.is_none() {
-                state.status = "Drag a larger rectangle in the viewport".into();
+                state.status = "Drag a larger rectangle in the view".into();
             }
         }
     }
@@ -563,6 +589,7 @@ fn draw(
             state.status = error.into();
         } else {
             show(&mut levels, s.level);
+            previews.settle("roof");
             let id = ids.next();
             let name = Name::new(format!("Roof {}", id.0));
             let entity = commands
@@ -593,7 +620,7 @@ fn draw(
             s.set_if_neq(next);
         }
         (None, Some(next)) => {
-            commands.spawn((RoofGhost, next, Transform::default()));
+            commands.spawn((RoofGhost, next, Transform::default(), Visibility::Hidden));
         }
         _ => {}
     }
@@ -613,6 +640,7 @@ mod tests {
         app.add_plugins(MinimalPlugins)
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<Ghosts>()
             .init_resource::<EguiWantsInput>()
             .init_resource::<Levels>()
             .init_resource::<Snapping>()

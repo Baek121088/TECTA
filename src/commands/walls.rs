@@ -570,7 +570,7 @@ fn bevel_edges(ctx: &mut Ctx, args: &Args) -> Result<Outcome, Error> {
         after.bevel.set(edge, b);
     }
     lines.pair_bevels(&mut after, &edges);
-    ctx.label("Bevel edges");
+    ctx.label("Round edges");
     if after != before {
         ctx.apply(Change::Wall {
             id: ObjectId(id),

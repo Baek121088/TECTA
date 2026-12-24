@@ -505,6 +505,7 @@ struct Plan {
     form: form::Form,
     /// Leave the covering off a large roof while it is being dragged.
     rough: bool,
+    aim: form::Aim,
     /// Openings through a floor or a flat ceiling.
     holes: Vec<Vec<Vec2>>,
     thickness: f32,
@@ -549,6 +550,7 @@ impl Plan {
                 thickness: self.thickness,
                 drop: self.drop,
                 parts: &self.parts,
+                aim: self.aim,
             }
             .build()?;
             return Ok(Made {
@@ -602,6 +604,41 @@ impl Plan {
                 self.thickness,
             )))
         }
+    }
+    /// One of its parts by itself, to show before it is there.
+    fn piece(&self, slot: usize) -> Option<MeshData> {
+        let made = Plan {
+            aim: form::Aim::Piece(slot),
+            ..self.clone()
+        }
+        .build_full()
+        .ok()?;
+        if let Some(built) = made.built {
+            return Some(built.piece).filter(|m| !m.indices.is_empty());
+        }
+        // A plain roof has its parts at the end of its mesh.
+        let only = |parts: RoofParts| {
+            Plan {
+                parts,
+                ..self.clone()
+            }
+            .build()
+            .ok()
+        };
+        let mut one = RoofParts::default();
+        one.0[slot] = self.parts.0[slot];
+        let (bare, with) = (only(RoofParts::default())?, only(one)?);
+        let (from, first) = (bare.positions.len(), bare.indices.len());
+        (with.indices.len() > first).then(|| MeshData {
+            positions: with.positions[from..].to_vec(),
+            normals: with.normals[from..].to_vec(),
+            uvs: with.uvs[from..].to_vec(),
+            indices: with.indices[first..]
+                .iter()
+                .map(|i| i - from as u32)
+                .collect(),
+            ..default()
+        })
     }
     fn same_shape(&self, other: &Self) -> bool {
         self.thickness == other.thickness
@@ -824,6 +861,10 @@ pub(crate) fn rebuild(
         )
         .map(|mut plan| {
             plan.rough = id.is_some() && held == id.copied();
+            // A preview does without tiles: their lines would hide its form.
+            if id.is_none() {
+                plan.form.covering = form::Covering::Smooth;
+            }
             plan
         });
         if let Ok(plan) = &plan
@@ -916,18 +957,21 @@ pub(crate) fn rebuild(
                 let form::Built {
                     cover,
                     fittings,
+                    glass,
                     gables,
                     ..
                 } = *built;
                 let mut children = Vec::new();
-                for (name, part, layer, color) in [
+                for (name, part, layer, color, material) in [
                     (
                         "Roof covering",
                         Some(crate::walls::detail::FacePart::A),
                         cover,
                         color(0),
+                        &assets.detail,
                     ),
-                    ("Roof fittings", None, fittings, [1.; 3]),
+                    ("Roof fittings", None, fittings, [1.; 3], &assets.detail),
+                    ("Roof windows", None, glass, [1.; 3], &assets.pane),
                 ] {
                     if layer.mesh.indices.is_empty() {
                         continue;
@@ -941,7 +985,7 @@ pub(crate) fn rebuild(
                                 Name::new(name),
                                 crate::walls::WallDetailMesh(part),
                                 Mesh3d(meshes.add(mesh)),
-                                MeshMaterial3d(assets.detail.clone()),
+                                MeshMaterial3d(material.clone()),
                                 Transform::default(),
                                 ChildOf(entity),
                             ))
@@ -1039,6 +1083,7 @@ fn resolve<'a>(
         parts: if s.roof { s.parts } else { default() },
         form: if s.roof { s.form.clone() } else { default() },
         rough: false,
+        aim: form::Aim::Whole,
         holes: if s.roof { Vec::new() } else { s.holes.clone() },
         thickness: s.thickness,
         profile: s.profile,
@@ -1047,22 +1092,12 @@ fn resolve<'a>(
     })
 }
 
-/// The docked editor, clipped to the space the inspector reserved for it. It
-/// shares the inspector's layer: the sheet fill is opaque, so anything on a
+/// The docked editor, clipped to the space the drawer reserved for it. It
+/// shares the drawer's layer: the sheet fill is opaque, so anything on a
 /// lower layer is painted over and cannot be seen.
 fn dock_ui(ctx: &egui::Context, rect: egui::Rect) -> egui::Ui {
-    let mut dock = egui::Ui::new(
-        ctx.clone(),
-        "surface_editor".into(),
-        egui::UiBuilder::new()
-            .layer_id(egui::LayerId::new(
-                egui::Order::Middle,
-                egui::Id::new(crate::workspace::chrome::INSPECTOR_ID),
-            ))
-            .max_rect(rect),
-    );
-    dock.set_clip_rect(rect);
-    dock
+    use crate::workspace::docks::{DRAWER_ID, on_sheet};
+    on_sheet(ctx, DRAWER_ID, "surface_editor", rect)
 }
 
 fn panel(
@@ -1160,19 +1195,9 @@ fn panel(
     let ctx = ctx.ctx_mut()?;
     let mut dock = dock_ui(ctx, rect);
     dock.horizontal(|ui| {
-        ui.label(egui::RichText::new("Surfaces").strong().size(15.));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .button("Close")
-                .on_hover_text("Discard preview")
-                .clicked()
-            {
-                state.open = false;
-            }
-            let mut live = !state.paused;
-            ui.checkbox(&mut live, "Live preview");
-            state.paused = !live;
-        });
+        let mut live = !state.paused;
+        crate::workspace::chrome::checkbox(ui, &mut live, "Live preview");
+        state.paused = !live;
     });
     dock.separator();
     if !state.open {
@@ -1280,7 +1305,7 @@ fn panel(
                 } else {
                     &[Shape::Flat, Shape::Cathedral, Shape::Barrel, Shape::Tray]
                 };
-                inspector::heading(ui, "Section");
+                inspector::heading(ui, "Shape");
                 let before = profile.shape;
                 inspector::profiles(ui, options, &mut profile.shape);
                 draw::retune(&mut profile, before);
@@ -1360,7 +1385,7 @@ fn panel(
                     } else {
                         field(
                             ui,
-                            "Elevation offset",
+                            "Extra height",
                             &mut state.elevation,
                             -10000.,
                             10000.,
@@ -1418,17 +1443,17 @@ fn panel(
                             Shape::Shed | Shape::Gable | Shape::Barrel | Shape::Cathedral
                         ) && (shape == Shape::Shed || !roof || !roof_form.layered)
                         {
-                            field(ui, "Axis adjustment", &mut profile.turn, -180., 180., "°");
+                            field(ui, "Which way is up", &mut profile.turn, -180., 180., "°");
                         }
                     }
                 });
             if roof && !shape.is_dome() {
                 inspector::heading(ui, "Trim");
-                ui.checkbox(&mut profile.trim.fascia, "Fascia and rake boards");
+                crate::workspace::chrome::checkbox(ui, &mut profile.trim.fascia, "Fascia and rake boards");
                 if shape != Shape::Flat {
-                    ui.checkbox(&mut profile.trim.ridge, "Ridge and hip caps");
+                    crate::workspace::chrome::checkbox(ui, &mut profile.trim.ridge, "Ridge and hip caps");
                 }
-                ui.checkbox(&mut profile.trim.gutters, "Gutters and downspouts");
+                crate::workspace::chrome::checkbox(ui, &mut profile.trim.gutters, "Gutters and downspouts");
             }
             if roof {
                 state.roof_profile = Some(profile);
@@ -1468,7 +1493,7 @@ fn panel(
                 ui.horizontal(|ui| {
                     let n = s.holes.len();
                     ui.label(format!("{n} opening{} for stairs", if n == 1 { "" } else { "s" }));
-                    ui.checkbox(&mut state.drop_holes, "Remove on Apply").on_hover_text(
+                    crate::workspace::chrome::checkbox(ui, &mut state.drop_holes, "Remove on Apply").on_hover_text(
                         "Openings stay where they were cut: remove them when a stair moves or goes, then cut again from the stair",
                     );
                 });
@@ -1749,8 +1774,8 @@ mod tests {
             .init_resource::<RoofDrag>()
             .init_resource::<Assets<Mesh>>()
             .insert_resource(WallAssets {
+                pane: default(),
                 material: default(),
-                preview: default(),
                 detail: default(),
             })
             .add_systems(Update, rebuild);
@@ -1881,8 +1906,8 @@ mod tests {
             .init_resource::<Preview>()
             .init_resource::<Assets<Mesh>>()
             .insert_resource(WallAssets {
+                pane: default(),
                 material: default(),
-                preview: default(),
                 detail: default(),
             })
             .add_systems(Update, rebuild);
@@ -1961,7 +1986,7 @@ mod tests {
         assert_eq!(before[1].0, read(&app, roof).0);
     }
     #[test]
-    fn docked_panel_paints_over_the_inspector_fill_and_takes_clicks() {
+    fn docked_panel_paints_over_the_drawer_fill_and_takes_clicks() {
         use crate::workspace::chrome;
         let ctx = egui::Context::default();
         // Without this the fading-in sheet is not yet filled with its own colour.
@@ -1992,7 +2017,7 @@ mod tests {
                 let (sheet, ()) = chrome::show_glass_area(
                     &ctx,
                     &mut glass,
-                    chrome::INSPECTOR_ID,
+                    crate::workspace::docks::DRAWER_ID,
                     egui::pos2(100., 100.),
                     egui::Align2::LEFT_TOP,
                     egui::Margin::same(12),
@@ -2039,8 +2064,8 @@ mod tests {
             .init_resource::<SurfacePanel>()
             .init_resource::<Assets<Mesh>>()
             .insert_resource(WallAssets {
+                pane: default(),
                 material: default(),
-                preview: default(),
                 detail: default(),
             })
             .add_systems(Update, (sync_preview, rebuild).chain());

@@ -3,9 +3,10 @@
 
 use bevy::prelude::*;
 
-use super::kit::{Kit, SINK, casing, cornice, opening, v};
+use super::kit::{Kit, SINK, casing, cornice, course, disc, opening, v};
 use super::shape::arch;
 use super::{Kind, PLAIN, Piece, part};
+use crate::walls::railing::sweep;
 
 /// Steps of the fine curve a half arch is measured on.
 const FINE: usize = 256;
@@ -41,11 +42,11 @@ fn spaced(line: &[Vec2], n: usize) -> Vec<f32> {
 part! {
     /// The origin is the middle of the opening's foot on the wall face.
     ShopArch {
-        width: f32 = 2.8, Kind::Metres, 0.8..=10.0, "W", "Clear width of the opening";
-        height: f32 = 4.2, Kind::Metres, 1.8..=10.0, "H", "Height to the crown of the arch";
+        width: f32 = 2.0, Kind::Metres, 0.8..=10.0, "W", "Clear width of the opening";
+        height: f32 = 2.5, Kind::Metres, 1.8..=10.0, "H", "Height to the crown of the arch";
         arch: f32 = 0.5, Kind::Ratio, 0.08..=0.5, "Arch", "Rise over the width: 0.5 is round";
-        pier: f32 = 0.55, Kind::Metres, 0.15..=2.0, "Pier", "Width of the pier each side";
-        ring: f32 = 0.45, Kind::Metres, 0.15..=1.2, "Ring", "Height of the voussoirs";
+        pier: f32 = 0.42, Kind::Metres, 0.15..=2.0, "Pier", "Width of the pier each side";
+        ring: f32 = 0.32, Kind::Metres, 0.15..=1.2, "Ring", "Height of the voussoirs";
         stones: u32 = 11, Kind::Count, 3..=31, "Stones", "Voussoirs; an even number takes one more, a narrow arch fewer";
         keystone: bool = true, Kind::Switch, 0.0..=1.0, "Keystone", "A larger stone at the crown";
         glass: bool = true, Kind::Switch, 0.0..=1.0, "Glass", "Shop front with glass; assign it as Secondary";
@@ -92,10 +93,26 @@ impl ShopArch {
                 let y = [i as f32 * each + 0.028, (i + 1) as f32 * each];
                 kit.block(x(inner, outer), y, [-SINK, 0.14]);
             }
+            // The impost, moulded, and a plinth at the foot.
+            let middle = s * (inner + outer) * 0.5;
+            let from = kit.len();
+            kit.returned(
+                &cornice(spring - impost, 0.06),
+                self.pier * 0.5 + 0.004,
+                0.142,
+                impost,
+            );
             kit.block(
-                x(inner - 0.05, outer + 0.04),
-                [impost, spring],
-                [-SINK, 0.19],
+                [-self.pier * 0.5 - 0.005, self.pier * 0.5 + 0.005],
+                [impost + 0.001, spring - 0.0005],
+                [-SINK, 0.146],
+            );
+            kit.shift(from, Vec3::X * middle);
+            let foot = (each * 0.6).min(0.24);
+            kit.block(
+                x(inner - 0.012, outer + 0.022),
+                [0.001, foot],
+                [-SINK, 0.168],
             );
         }
         // A narrow arch takes fewer stones, so that none ends in a point.
@@ -134,7 +151,23 @@ impl ShopArch {
             };
             let mut stone = cut(&near).to_vec();
             stone.extend(cut(outer).into_iter().rev());
-            kit.plate(&stone, -SINK, if key { 0.22 } else { 0.14 });
+            // Its edges are cut back, so that every stone shows.
+            let proud = if key { 0.2 } else { 0.14 };
+            kit.plate(&stone, -SINK, proud - 0.014);
+            let middle = stone.iter().sum::<Vec2>() / stone.len() as f32;
+            let size = stone
+                .iter()
+                .fold(f32::MAX, |m, p| m.min(p.distance(middle)));
+            if size > 0.04 {
+                let k = 1.0 - 0.012 / size;
+                let face: Vec<Vec2> = stone.iter().map(|p| middle + (*p - middle) * k).collect();
+                kit.plate(&face, -SINK, proud);
+            }
+            if key && self.ring > 0.2 && self.width > 1.2 {
+                let (low, high) = (self.height, self.height + self.ring + 0.13);
+                let wide = stone[0].distance(stone[2]).min(0.3);
+                kit.console(0.0, wide * 0.62, high - 0.03, high - low - 0.05, 0.36, true);
+            }
         }
         if self.glass {
             self.front(&mut kit, rise);
@@ -175,10 +208,44 @@ impl ShopArch {
         for i in 1..lights {
             let x = -inner + 2.0 * inner * i as f32 / lights as f32;
             kit.block(
-                [x - 0.028, x + 0.028],
+                [x - 0.024, x + 0.024],
                 [stall, spring - 0.09],
-                [-SINK, 0.05],
+                [-SINK, 0.044],
             );
+            // A slim round shaft on every upright.
+            let bar = [(0.012, stall + 0.02), (0.012, spring - 0.1)].map(|(r, y)| v(r, y));
+            let from = kit.len();
+            kit.lathe(0.0, 0.0, &bar, 12);
+            kit.shift(from, Vec3::new(x, 0.0, 0.044));
+        }
+        // A sill rail over raised panels, one under each light.
+        kit.returned(&course(0.05, 0.075), inner - 0.076, 0.0, stall - 0.02);
+        let each = 2.0 * inner / lights as f32;
+        let (low, high) = (stall * 0.16, stall * 0.84);
+        if high - low > 0.14 && each > 0.3 {
+            for i in 0..lights {
+                let x = -inner + each * (i as f32 + 0.5);
+                let w = each * 0.5 - 0.06;
+                let rect = |o: f32| {
+                    vec![
+                        v(x - w - o, low - o),
+                        v(x - w - o, high + o),
+                        v(x + w + o, high + o),
+                        v(x + w + o, low - o),
+                    ]
+                };
+                let bead = [
+                    v(-0.026, 0.04),
+                    v(-0.026, 0.056),
+                    v(-0.016, 0.068),
+                    v(-0.006, 0.066),
+                    v(0.0, 0.056),
+                    v(0.0, 0.04),
+                ];
+                kit.round(&bead, rect, true);
+                let inside: Vec<Vec2> = rect(-0.055);
+                kit.plate(&inside, 0.03, 0.062);
+            }
         }
         // Spokes of the fanlight.
         if rise > 0.35 {
@@ -188,10 +255,27 @@ impl ShopArch {
                     spring + (rise - wood) * (1.0 - 0.3 * k.abs()),
                 );
                 let from = v(k * inner * 0.2, spring);
-                kit.bar(&[from, top], 0.045, 0.06 - 0.004 * k.abs(), |p, o| {
+                kit.bar(&[from, top], 0.036, 0.06 - 0.004 * k.abs(), |p, o| {
                     Vec3::new(p.x, p.y, 0.014 + o)
                 });
             }
+            // They spring from a half round over the transom.
+            let hub = (inner * 0.24).min(rise * 0.4);
+            let line = |o: f32| -> Vec<Vec2> {
+                (0..=16)
+                    .map(|i| {
+                        let a = std::f32::consts::PI * (1.0 - i as f32 / 16.0);
+                        v(0.0, spring) + Vec2::from_angle(a) * (hub + o)
+                    })
+                    .collect()
+            };
+            let ring = [
+                v(-0.02, -SINK),
+                v(0.02, -SINK),
+                v(0.02, 0.047),
+                v(-0.02, 0.047),
+            ];
+            kit.round(&ring, line, false);
         }
     }
 }
@@ -199,12 +283,12 @@ impl ShopArch {
 part! {
     /// The origin is on the wall, level with the lowest hem of the valance.
     Awning {
-        width: f32 = 3.0, Kind::Metres, 0.6..=20.0, "W", "Width";
-        out: f32 = 1.1, Kind::Metres, 0.2..=3.0, "Out", "How far it reaches out";
-        drop: f32 = 0.55, Kind::Metres, 0.1..=2.0, "Drop", "Fall of the canvas from the wall to the front";
-        valance: f32 = 0.25, Kind::Metres, 0.0..=0.8, "Valance", "Depth of the scalloped hem; 0 for none";
-        stripe: f32 = 0.4, Kind::Metres, 0.1..=2.0, "Stripe", "Width of a stripe and of a scallop";
-        stripes: bool = false, Kind::Switch, 0.0..=1.0, "Stripes", "Every other stripe takes the Secondary material";
+        width: f32 = 2.4, Kind::Metres, 0.6..=20.0, "W", "Width";
+        out: f32 = 0.95, Kind::Metres, 0.2..=3.0, "Out", "How far it reaches out";
+        drop: f32 = 0.5, Kind::Metres, 0.1..=2.0, "Drop", "Fall of the canvas from the wall to the front";
+        valance: f32 = 0.2, Kind::Metres, 0.0..=0.8, "Valance", "Depth of the scalloped hem; 0 for none";
+        stripe: f32 = 0.22, Kind::Metres, 0.1..=2.0, "Stripe", "Width of a stripe and of a scallop";
+        stripes: bool = true, Kind::Switch, 0.0..=1.0, "Stripes", "Every other stripe takes the Secondary material";
         cheeks: bool = true, Kind::Switch, 0.0..=1.0, "Cheeks", "Canvas closing both ends";
         arms: bool = true, Kind::Switch, 0.0..=1.0, "Arms", "A bar along the front on two arms";
         radius: f32 = 0.0, Kind::Metres, 0.0..=100.0, "Curve", "Radius of the curved wall it stands on; 0 for a straight one";
@@ -225,7 +309,7 @@ impl Awning {
     pub(super) fn footprint(&self) -> (Vec<Vec2>, f32) {
         let x = self.width * 0.5;
         let outline = [v(-x, 0.0), v(x, 0.0), v(x, self.out), v(-x, self.out)];
-        (outline.to_vec(), self.valance + self.drop)
+        (outline.to_vec(), self.valance + self.drop + 0.13)
     }
 
     pub(super) fn dragged(self, d: Vec2) -> (Self, f32, f32) {
@@ -242,63 +326,107 @@ impl Awning {
         let n = self.count();
         let each = self.width / n as f32;
         let low = self.valance;
-        let canvas = [
-            v(-SINK, low + drop),
-            v(out, low),
-            v(out, low + 0.02),
-            v(-SINK, low + drop + 0.02),
-        ];
+        const THICK: f32 = 0.012;
+        // The canvas hangs a little between the wall and the front bar.
+        let sag = (out * 0.05).min(drop * 0.16);
+        let fall = |t: f32| {
+            v(
+                -SINK + (out + SINK) * t,
+                low + drop * (1.0 - t) - sag * 4.0 * t * (1.0 - t),
+            )
+        };
+        const M: usize = 10;
+        let piped = low > 0.06 && n <= 60;
         for i in 0..n {
             let x0 = -half + each * i as f32;
             let x1 = if i + 1 == n { half } else { x0 + each };
+            let odd = i % 2 == 1;
+            let hem = |k: usize| {
+                let t = k as f32 / 12.0;
+                let dip = (std::f32::consts::PI * t).sin();
+                v(x0 + (x1 - x0) * t, low * (0.45 - 0.4 * dip))
+            };
             let cloth = |kit: &mut Kit| {
-                kit.side(&canvas, x0, x1);
+                let rings: Vec<Vec<Vec3>> = (0..=M)
+                    .map(|i| {
+                        let p = fall(i as f32 / M as f32);
+                        [(x0, 0.0), (x1, 0.0), (x1, THICK), (x0, THICK)]
+                            .map(|(x, up)| Vec3::new(x, p.y + up, p.x))
+                            .to_vec()
+                    })
+                    .collect();
+                kit.add(sweep(&rings, false));
                 if low > 0.02 {
-                    let mid = (x0 + x1) * 0.5;
-                    let mut hem = vec![v(x0, low + 0.012), v(x0, low * 0.45)];
-                    hem.extend((1..8).map(|k| {
-                        let t = k as f32 / 8.0;
-                        let dip = (std::f32::consts::PI * t).sin();
-                        v(x0 + (mid - x0) * 2.0 * t, low * 0.45 * (1.0 - dip))
-                    }));
-                    hem.extend([v(x1, low * 0.45), v(x1, low + 0.012)]);
+                    let mut flap = vec![v(x0, low + THICK * 0.6)];
+                    flap.extend((0..=12).map(hem));
+                    flap.push(v(x1, low + THICK * 0.6));
                     // Hung on the front edge: nothing of it runs along the canvas.
-                    kit.plate(&hem, out, out + 0.012);
+                    kit.plate(&flap, out, out + THICK);
                 }
             };
-            if self.stripes && i % 2 == 1 {
-                kit.tinted([0.45, 0.45, 0.45, 1.0], cloth);
+            // Piping in the other colour along every scallop.
+            // Neighbours meet, and are never in one plane.
+            let trim = |kit: &mut Kit| {
+                let line: Vec<Vec2> = (0..=12).map(hem).collect();
+                kit.bar(
+                    &line,
+                    0.014,
+                    THICK * (1.7 + 0.1 * (i % 4) as f32),
+                    |p, o| Vec3::new(p.x, p.y, out + THICK * 0.5 + o),
+                );
+            };
+            if self.stripes && odd {
+                kit.tinted(PLAIN, cloth);
             } else {
                 cloth(&mut kit);
             }
+            if piped {
+                if self.stripes && n > 1 && !odd {
+                    kit.tinted(PLAIN, trim);
+                } else {
+                    trim(&mut kit);
+                }
+            }
         }
         if self.cheeks {
-            let cheek = [
-                v(-SINK, low + 0.003),
-                v(out - 0.04, low + 0.006),
-                v(-SINK, low + drop - 0.004),
-            ];
+            let mut cheek = vec![v(-SINK, low + 0.003)];
+            cheek.extend((0..M).rev().map(|i| {
+                let p = fall(i as f32 / M as f32);
+                v(p.x, (p.y - 0.004).max(low + 0.006))
+            }));
             for s in [-1.0f32, 1.0] {
                 let (a, b) = (s * (half - 0.014), s * (half - 0.003));
                 kit.side(&cheek, a.min(b), a.max(b));
             }
         }
         if self.arms {
-            // The irons stay in the first material: the second is the stripes'.
-            kit.block(
-                [-half - 0.02, half + 0.02],
-                [low - 0.016, low + 0.008],
-                [out - 0.028, out - 0.006],
-            );
-            let arm = [
-                v(-SINK, low + drop * 0.1),
-                v(out - 0.02, low - 0.012),
-                v(out - 0.02, low + 0.006),
-                v(-SINK, low + drop * 0.1 + 0.03),
-            ];
+            // The case the canvas rolls into, a round bar along the front
+            // and an arm on either side with its elbow.
+            let y = low + drop;
+            let mut case = vec![v(-SINK, y + 0.018)];
+            case.extend((0..=10).map(|i| {
+                let a = std::f32::consts::PI * (i as f32 / 10.0 - 0.5);
+                v(0.06 + 0.05 * a.cos(), y + 0.072 + 0.054 * a.sin())
+            }));
+            case.push(v(-SINK, y + 0.126));
+            kit.side(&case, -half - 0.03, half + 0.03);
+            let bar = disc(v(out - 0.017, low - 0.012), 0.013, 12);
+            kit.side(&bar, -half - 0.03, half + 0.03);
+            let from = v(0.0, low + drop * 0.16);
+            let to = v(out - 0.017, low - 0.012);
             for s in [-1.0f32, 1.0] {
-                let (a, b) = (s * (half + 0.001), s * (half + 0.022));
-                kit.side(&arm, a.min(b), a.max(b));
+                let x = s * (half + 0.0165);
+                kit.bar(&[from, to], 0.024, 0.018, |p, o| {
+                    Vec3::new(x + s * o, p.y, p.x)
+                });
+                let plate = [
+                    v(-SINK, from.y - 0.05),
+                    v(0.014, from.y - 0.05),
+                    v(0.014, from.y + 0.05),
+                    v(-SINK, from.y + 0.05),
+                ];
+                kit.side(&plate, x - 0.028, x + 0.028);
+                kit.lump(Vec3::new(x, to.y, to.x), Vec3::splat(0.021));
             }
         }
         kit.done(self.radius)
@@ -309,8 +437,8 @@ part! {
     /// A board for a shop's name in a moulded frame. The origin is the middle
     /// of its foot on the wall face.
     SignBand {
-        width: f32 = 3.6, Kind::Metres, 0.5..=30.0, "W", "Width of the board and its frame";
-        height: f32 = 0.55, Kind::Metres, 0.2..=2.0, "H", "Height of the board and its frame";
+        width: f32 = 2.4, Kind::Metres, 0.5..=30.0, "W", "Width of the board and its frame";
+        height: f32 = 0.45, Kind::Metres, 0.2..=2.0, "H", "Height of the board and its frame";
         frame: f32 = 0.08, Kind::Metres, 0.02..=0.4, "Frame", "Width of the moulding round the board";
         out: f32 = 0.1, Kind::Metres, 0.03..=0.6, "Out", "How far the frame stands out";
         hood: bool = true, Kind::Switch, 0.0..=1.0, "Cornice", "A small cornice over it";
@@ -360,7 +488,7 @@ impl SignBand {
         if self.ends {
             let w = (h * 0.28).min(0.3);
             for s in [-1.0f32, 1.0] {
-                kit.console(s * (half + w * 0.62), w, h, h, out + 0.06);
+                kit.console(s * (half + w * 0.62), w, h, h, out + 0.06, true);
             }
         }
         kit.done(self.radius)

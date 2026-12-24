@@ -184,7 +184,7 @@ pub(crate) fn run_validation(
                     {
                         push(
                             Severity::Error,
-                            "Material has NaN or infinite values".into(),
+                            "The material has values that are not real numbers".into(),
                         );
                     }
                 }
@@ -198,7 +198,7 @@ pub(crate) fn run_validation(
     });
     let count = |s: Severity| issues.iter().filter(|i| i.severity == s).count();
     panel.status = Some(format!(
-        "Checked {} objects, {mesh_count} meshes: {} errors, {} warnings, {} notes",
+        "Checked {} objects, {mesh_count} shapes: {} errors, {} warnings, {} notes",
         checked_objects.len(),
         count(Severity::Error),
         count(Severity::Warning),

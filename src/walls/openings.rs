@@ -166,6 +166,15 @@ impl Default for Opening {
 }
 
 impl Opening {
+    /// From the lowest to the highest point.
+    pub fn tall(&self) -> f32 {
+        if self.head == Head::Circle {
+            self.width
+        } else {
+            self.height
+        }
+    }
+
     fn half(&self) -> f32 {
         (self.width * 0.5).max(0.025)
     }
@@ -351,6 +360,24 @@ impl Frame {
             sides,
             joints,
         }
+    }
+
+    /// Where the Left and Right faces start and end, in plan: the corners
+    /// that a joined wall moves.
+    pub(crate) fn corners(&self) -> Option<[Vec2; 4]> {
+        let ends = |side: &[SideEdge]| {
+            let (first, last) = (side.first()?, side.last()?);
+            Some([
+                if first.ta < first.tb {
+                    first.a
+                } else {
+                    first.b
+                },
+                if last.ta < last.tb { last.b } else { last.a },
+            ])
+        };
+        let ([a, b], [c, d]) = (ends(&self.sides[0])?, ends(&self.sides[1])?);
+        Some([a, b, c, d])
     }
 
     fn run(&self, face: Face, t: f32) -> Option<&SideEdge> {
@@ -567,9 +594,28 @@ pub struct Cut {
 }
 
 impl Cut {
+    /// All the room it takes on the wall's faces.
+    fn room(&self) -> Rect {
+        let mut room = Rect::from_corners(self.outline[0], self.outline[0]);
+        for p in &self.outline {
+            room = room.union_point(*p);
+        }
+        if self.balcony.is_some() {
+            room.min.y -= BALCONY_SLAB;
+        } else if self.ledge.is_some() {
+            room.min.y -= LEDGE_HEIGHT;
+        }
+        room
+    }
+
     /// Whether (t, y) lies on the opening, its orders or its ring.
     pub fn contains(&self, t: f32, y: f32) -> bool {
-        span(&self.outline, t).is_some_and(|(lo, hi)| y >= lo.y(t) - 1e-4 && y <= hi.y(t) + 1e-4)
+        // A line through a corner of the outline crosses none of its edges:
+        // look right beside it.
+        [t, t + 1e-4, t - 1e-4]
+            .into_iter()
+            .find_map(|t| Some((t, span(&self.outline, t)?)))
+            .is_some_and(|(t, (lo, hi))| y >= lo.y(t) - 1e-4 && y <= hi.y(t) + 1e-4)
     }
 }
 
@@ -596,10 +642,242 @@ impl OpeningFrame {
             .find(|c| c.fixture.is_none() && c.slot < MAX_OPENINGS && c.contains(t, y))
     }
 
+    /// Where `ray` goes into an opening: the point on the wall's face, which
+    /// way that face looks, and how far off it is. There is no wall to hit.
+    pub(crate) fn entry(&self, ray: Ray3d) -> Option<(Vec3, Vec3, f32)> {
+        self.cuts
+            .iter()
+            .filter(|c| c.fixture.is_none() && c.slot < MAX_OPENINGS)
+            .flat_map(|c| [(c, Face::Left), (c, Face::Right)])
+            .filter_map(|(c, face)| {
+                let room = c.room();
+                let middle = self.frame.at(face, room.center().x, room.center().y, 0.0)?;
+                let normal = self.frame.normal(face, room.center().x);
+                if normal.dot(*ray.direction) >= 0.0 {
+                    return None;
+                }
+                let d = ray.intersect_plane(middle, InfinitePlane3d::new(normal))?;
+                let p = ray.get_point(d);
+                let (_, t, y) = self.locate(p)?;
+                c.contains(t, y).then_some((p, normal, d))
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+    }
+
     /// The cut generated for wall-attached fixture `id`, if it fitted.
     pub fn fixture_cut(&self, id: crate::scene::ObjectId) -> Option<&Cut> {
         self.cuts.iter().find(|c| c.fixture == Some(id))
     }
+}
+
+/// The height above the wall's base that new windows get, when it is set;
+/// without it they go where the pointer is.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct SillLock(pub Option<f32>);
+
+impl OpeningFrame {
+    /// The sill an opening of a height takes when its lower edge is held at
+    /// `want` above the wall's base: level with another opening nearby, on
+    /// the floor when close to it, or else on the grid.
+    pub(crate) fn sill(&self, want: f32, tall: f32, step: Option<f32>, own: Option<usize>) -> f32 {
+        let highest = (self.frame.top - LINTEL - self.frame.lo - tall).max(0.0);
+        let Some(step) = step else {
+            return want.clamp(0.0, highest);
+        };
+        // What is as tall as a door stands on the floor more readily.
+        let floor = if tall > 1.8 { 0.6 } else { 0.25 };
+        let level = self
+            .cuts
+            .iter()
+            .filter(|c| c.fixture != Some(PREVIEWED))
+            .filter(|c| c.fixture.is_some() || Some(c.slot) != own)
+            .map(|c| c.bottom - self.frame.lo)
+            .filter(|s| (s - want).abs() < 0.12)
+            .min_by(|a, b| (a - want).abs().total_cmp(&(b - want).abs()));
+        let sill = match level {
+            Some(level) => level,
+            None if want < floor => 0.0,
+            None => (want / step).round() * step,
+        };
+        sill.clamp(0.0, highest)
+    }
+
+    /// The sill of a new opening whose middle is held at height `y`.
+    pub(crate) fn sill_at(&self, y: f32, tall: f32, step: Option<f32>, lock: SillLock) -> f32 {
+        lock.0
+            .unwrap_or_else(|| self.sill(y - self.frame.lo - tall * 0.5, tall, step, None))
+    }
+}
+
+/// Stands for the opening being previewed among a wall's fixtures.
+const PREVIEWED: crate::scene::ObjectId = crate::scene::ObjectId(u64::MAX);
+
+/// An opening a wall shows before it is there: the wall really is cut, but
+/// its data stays as it is. The tool asks again every frame.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Hole {
+    pub wall: Entity,
+    pub opening: Opening,
+    /// A point of the face it is cut in, and the direction out of it. The
+    /// pointer is followed on this plane, as the hole itself has no surface.
+    pub plane: (Vec3, Vec3),
+}
+
+#[derive(Resource, Default)]
+pub(crate) struct HolePreview {
+    pub want: Option<Hole>,
+    /// What the walls were last built with.
+    pub shown: Option<Hole>,
+}
+
+impl HolePreview {
+    /// Adds the opening to those of `wall`'s fixtures.
+    pub(super) fn cut(
+        &self,
+        wall: Entity,
+        id: crate::scene::ObjectId,
+        extra: &mut std::collections::HashMap<
+            crate::scene::ObjectId,
+            Vec<(crate::scene::ObjectId, Opening)>,
+        >,
+    ) {
+        if let Some(hole) = self.shown.as_ref().filter(|h| h.wall == wall) {
+            extra.entry(id).or_default().push((PREVIEWED, hole.opening));
+        }
+    }
+
+    /// Where `ray` meets the face the previewed hole is cut in, if that is
+    /// inside the hole: the wall, the point and the distance.
+    pub fn hit(
+        &self,
+        ray: Ray3d,
+        frame: impl Fn(Entity) -> Option<OpeningFrame>,
+    ) -> Option<(Entity, Vec3, f32)> {
+        let hole = self.shown.as_ref()?;
+        let d = ray.intersect_plane(hole.plane.0, InfinitePlane3d::new(hole.plane.1))?;
+        let p = ray.get_point(d);
+        let frame = frame(hole.wall)?;
+        let (_, t, y) = frame.locate(p)?;
+        frame
+            .cuts
+            .iter()
+            .any(|c| c.fixture == Some(PREVIEWED) && c.contains(t, y))
+            .then_some((hole.wall, p, d))
+    }
+}
+
+/// Why an opening has no place on a wall.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoRoom {
+    Taller,
+    Wider,
+    Taken,
+    Edge,
+    Full,
+}
+
+impl NoRoom {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Taller => "Taller than this wall",
+            Self::Wider => "Wider than this wall",
+            Self::Taken => "Another opening is in the way",
+            Self::Edge => "Too close to the end of the wall",
+            Self::Full => "This wall has all its opening rows: pick one to change it",
+        }
+    }
+}
+
+/// How `opening` would be cut beside what the wall has already, or why not.
+pub(crate) fn try_fit(
+    frame: &OpeningFrame,
+    openings: &WallOpenings,
+    opening: &Opening,
+) -> Result<Vec<Cut>, NoRoom> {
+    let taken: Vec<Rect> = frame
+        .cuts
+        .iter()
+        .filter(|c| c.fixture.is_some_and(|id| id != PREVIEWED))
+        .map(Cut::room)
+        .collect();
+    let cuts: Vec<Cut> = resolve_all(&frame.frame, openings, &[(PREVIEWED, *opening)])
+        .into_iter()
+        .filter(|c| c.fixture == Some(PREVIEWED))
+        .filter(|c| {
+            let own = c.room();
+            taken.iter().all(|t| !crowded(t, &own))
+        })
+        .collect();
+    if !cuts.is_empty() {
+        return Ok(cuts);
+    }
+    if !preview(&frame.frame, opening).is_empty() {
+        return Err(NoRoom::Taken);
+    }
+    let (left, right) = frame.frame.free;
+    if 2.0 * opening.reach(opening.orders) > right - left - 2.0 * PIER {
+        return Err(NoRoom::Wider);
+    }
+    let middle = Opening {
+        at: (left + right) * 0.5,
+        count: 1,
+        ..*opening
+    };
+    Err(if preview(&frame.frame, &middle).is_empty() {
+        NoRoom::Taller
+    } else {
+        NoRoom::Edge
+    })
+}
+
+/// The outline of `opening` on the plane its face has at `at`, whether it
+/// fits there or not.
+pub(crate) fn loose_outline(
+    frame: &Frame,
+    opening: &Opening,
+    (point, normal): (Vec3, Vec3),
+    at: (f32, f32),
+) -> Vec<Vec3> {
+    let along = frame
+        .tangent(opening.front, at.0)
+        .map_or(Vec3::X, |t| Vec3::new(t.x, 0.0, t.y));
+    let shape = arcs(opening, frame.lo + opening.sill);
+    contour(
+        opening.at,
+        opening.half(),
+        frame.lo + opening.sill,
+        shape,
+        0.0,
+    )
+    .iter()
+    .map(|p| point + along * (p.x - at.0) + Vec3::Y * (p.y - at.1) + normal * 0.01)
+    .collect()
+}
+
+/// A flat pane filling `cut`, halfway into the wall.
+pub(crate) fn pane(frame: &Frame, cut: &Cut) -> Vec<Vec3> {
+    cut.orders[0]
+        .iter()
+        .filter_map(|p| frame.at(cut.front, p.x, p.y, cut.end * 0.5))
+        .collect()
+}
+
+/// A mesh of flat outlines.
+pub(crate) fn sheets(outlines: &[Vec<Vec3>]) -> Mesh {
+    let mut data = MeshData::default();
+    for points in outlines.iter().filter(|p| p.len() >= 3) {
+        let up = Vec3::Y;
+        let along = (points[1] - points[0]).normalize_or(Vec3::X);
+        let flat: Vec<Vec2> = points
+            .iter()
+            .map(|p| Vec2::new((*p - points[0]).dot(along), (*p - points[0]).dot(up)))
+            .collect();
+        let n = along.cross(up).normalize_or(Vec3::Z);
+        for [a, b, c] in super::geometry::triangulate(&flat) {
+            data.triangle([points[a], points[b], points[c]], n, |p| p.xy());
+        }
+    }
+    super::build_mesh(data)
 }
 
 /// Fits a wall's openings into `frame`: every opening that has room, in
@@ -615,8 +893,7 @@ pub fn resolve_all(
     openings: &WallOpenings,
     extra: &[(crate::scene::ObjectId, Opening)],
 ) -> Vec<Cut> {
-    let mut cuts = Vec::new();
-    let mut taken: Vec<(f32, f32)> = Vec::new();
+    let mut cuts: Vec<Cut> = Vec::new();
     let thickness = frame.thickness;
     if frame.free.1 - frame.free.0 < 0.05 || thickness <= 0.0 {
         return cuts;
@@ -665,13 +942,6 @@ pub fn resolve_all(
             if left < frame.free.0 + PIER || right > frame.free.1 - PIER {
                 continue;
             }
-            if taken
-                .iter()
-                .any(|(a, z)| left < z + PIER && right > a - PIER)
-            {
-                continue;
-            }
-            taken.push((left, right));
             let outlines: Vec<Vec<Vec2>> = (0..=orders)
                 .map(|k| contour(c, h, b, shape, k as f32 * step))
                 .collect();
@@ -704,7 +974,7 @@ pub fn resolve_all(
                 .then_some((c - h - e - LEDGE_OVER, c + h + e + LEDGE_OVER));
             let spring = springing(shape, h);
             let louvres = (o.louvres && !circle && spring - b > 0.2).then_some((b, spring));
-            cuts.push(Cut {
+            let cut = Cut {
                 slot,
                 fixture,
                 front: o.front,
@@ -720,10 +990,20 @@ pub fn resolve_all(
                 ledge,
                 louvres,
                 balcony,
-            });
+            };
+            let own = cut.room();
+            if cuts.iter().all(|c| !crowded(&c.room(), &own)) {
+                cuts.push(cut);
+            }
         }
     }
     cuts
+}
+
+/// Whether two openings leave no wall between them.
+fn crowded(a: &Rect, b: &Rect) -> bool {
+    let near = a.inflate(PIER - 1e-5);
+    near.min.x < b.max.x && near.max.x > b.min.x && near.min.y < b.max.y && near.max.y > b.min.y
 }
 
 /// The holes in the Left and Right faces, as (along, up) outlines.
@@ -867,34 +1147,30 @@ pub(crate) fn band(x0: f32, x1: f32, y0: f32, y1: f32, holes: &[Vec<Vec2>]) -> V
             continue;
         }
         let mid = 0.5 * (xa + xb);
-        match holes.iter().find_map(|hole| span(hole, mid)) {
-            None => out.push([
-                Vec2::new(xa, y0),
-                Vec2::new(xb, y0),
+        // From hole to hole upwards.
+        let mut spans: Vec<(Seg, Seg)> = holes.iter().filter_map(|hole| span(hole, mid)).collect();
+        spans.sort_by(|a, b| a.0.y(mid).total_cmp(&b.0.y(mid)));
+        let clamp = |y: f32| y.clamp(y0, y1);
+        let mut from = (y0, y0);
+        for (lower, upper) in spans {
+            let to = (clamp(lower.y(xa)), clamp(lower.y(xb)));
+            if to.0 - from.0 > 1e-6 || to.1 - from.1 > 1e-6 {
+                out.push([
+                    Vec2::new(xa, from.0),
+                    Vec2::new(xb, from.1),
+                    Vec2::new(xb, to.1),
+                    Vec2::new(xa, to.0),
+                ]);
+            }
+            from = (clamp(upper.y(xa)), clamp(upper.y(xb)));
+        }
+        if from.0.min(from.1) < y1 - 1e-6 {
+            out.push([
+                Vec2::new(xa, from.0),
+                Vec2::new(xb, from.1),
                 Vec2::new(xb, y1),
                 Vec2::new(xa, y1),
-            ]),
-            Some((lower, upper)) => {
-                let clamp = |y: f32| y.clamp(y0, y1);
-                let (la, lb) = (clamp(lower.y(xa)), clamp(lower.y(xb)));
-                let (ua, ub) = (clamp(upper.y(xa)), clamp(upper.y(xb)));
-                if la.max(lb) > y0 + 1e-6 {
-                    out.push([
-                        Vec2::new(xa, y0),
-                        Vec2::new(xb, y0),
-                        Vec2::new(xb, lb),
-                        Vec2::new(xa, la),
-                    ]);
-                }
-                if ua.min(ub) < y1 - 1e-6 {
-                    out.push([
-                        Vec2::new(xa, ua),
-                        Vec2::new(xb, ub),
-                        Vec2::new(xb, y1),
-                        Vec2::new(xa, y1),
-                    ]);
-                }
-            }
+            ]);
         }
     }
     out
@@ -1406,6 +1682,71 @@ mod tests {
             assert!((top - expected).abs() < 1e-3, "{head:?}: {top}");
             assert!(bottom.abs() < 1e-3, "{head:?}: {bottom}");
         }
+    }
+
+    #[test]
+    fn windows_go_above_one_another_and_level_with_others() {
+        let wall = Wall {
+            end: Vec2::new(6.0, 0.0),
+            height: 6.0,
+            thickness: 0.3,
+            ..default()
+        };
+        let window = |at: f32, sill: f32| Opening {
+            enabled: true,
+            at,
+            width: 1.0,
+            height: 1.2,
+            sill,
+            ..default()
+        };
+        let mut openings = WallOpenings::default();
+        for (at, sill) in [(2.0, 0.9), (2.3, 3.4), (2.0, 1.5)] {
+            openings.add(window(at, sill)).unwrap();
+        }
+        let wall = Wall { openings, ..wall };
+        let layout = Layout::new(&[(crate::scene::ObjectId(1), wall)]);
+        // The third runs into the first.
+        let slots: Vec<_> = layout.cuts(0).iter().map(|c| c.slot).collect();
+        assert_eq!(slots, [0, 1]);
+        crate::walls::geometry::tests::assert_manifold(&[layout.mesh(0)]);
+
+        let frame = OpeningFrame {
+            frame: layout.frame(0).clone(),
+            cuts: layout.cuts(0).to_vec(),
+        };
+        let step = Some(0.1);
+        // Its middle where the pointer is, on the grid.
+        assert!((frame.sill_at(2.53, 1.0, step, SillLock(None)) - 2.0).abs() < 1e-4);
+        // Level with the window that is there.
+        assert!((frame.sill_at(1.34, 1.0, step, SillLock(None)) - 0.9).abs() < 1e-4);
+        // On the floor, a door from further up.
+        assert_eq!(frame.sill_at(0.6, 1.0, step, SillLock(None)), 0.0);
+        assert_eq!(frame.sill_at(1.5, 2.1, step, SillLock(None)), 0.0);
+        // Never through the top, and as set when it is.
+        assert!((frame.sill_at(9.0, 1.0, step, SillLock(None)) - (5.0 - LINTEL)).abs() < 1e-4);
+        assert_eq!(frame.sill_at(2.5, 1.0, step, SillLock(Some(1.1))), 1.1);
+    }
+
+    #[test]
+    fn a_ray_through_a_hole_finds_the_opening() {
+        let w = with(wall(), window(Head::Flat));
+        let (at, up) = (w.openings.0[0].at, w.openings.0[0].sill + 0.4);
+        let layout = Layout::new(&[(ObjectId(1), w)]);
+        let frame = OpeningFrame {
+            frame: layout.frame(0).clone(),
+            cuts: layout.cuts(0).to_vec(),
+        };
+        let to = frame.frame.at(Face::Left, at, up, 0.0).unwrap();
+        let out = frame.frame.normal(Face::Left, at);
+        let ray = |from: Vec3| Ray3d::new(from, Dir3::new(to - from).unwrap());
+        let (p, normal, d) = frame.entry(ray(to + out * 3.0)).unwrap();
+        assert!(p.distance(to) < 1e-3 && normal.dot(out) > 0.99 && (d - 3.0).abs() < 1e-3);
+        // From inside the room it is the other face that is met first.
+        let (_, normal, _) = frame.entry(ray(to - out * 3.0)).unwrap();
+        assert!(normal.dot(out) < -0.99);
+        let beside = Ray3d::new(to + out * 3.0 + Vec3::Y * 4.0, Dir3::new(-out).unwrap());
+        assert!(frame.entry(beside).is_none());
     }
 
     #[test]

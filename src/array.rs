@@ -19,9 +19,11 @@ use bevy::window::PrimaryWindow;
 use bevy_egui::input::EguiWantsInput;
 
 use crate::camera::{ViewportCamera, ViewportRegion};
+use crate::ghost::{Drawn, Fit, GhostStage, Ghosts, Piece};
 use crate::history::{
     self, Change, History, HistoryRequest, ObjectSnapshot, SnapshotItem, Transaction,
 };
+use crate::paint::Wholes;
 use crate::scene::{Ground, ObjectId, ObjectIds};
 use crate::selection::{Selected, SelectionCounter};
 use crate::snapping::{self, Snapping};
@@ -47,7 +49,7 @@ impl Plugin for ArrayPlugin {
                 },
             )
             .add_systems(Update, array_tool.in_set(WallInputSystems))
-            .add_systems(PostUpdate, draw_preview);
+            .add_systems(PostUpdate, draw_preview.before(GhostStage));
     }
 }
 
@@ -74,8 +76,8 @@ impl ArrayMode {
 
     pub fn hint(self) -> &'static str {
         match self {
-            Self::Line => "Copies a fixed step apart; drag in the viewport to set the step",
-            Self::Ring => "Copies turned around a centre; click in the viewport to place it",
+            Self::Line => "Copies a fixed step apart; drag in the view to set the step",
+            Self::Ring => "Copies turned around a centre; click in the view to place it",
             Self::Wall => "Copies spaced along a wall, turning with its curve; click the wall",
         }
     }
@@ -135,7 +137,7 @@ pub struct ArrayEdit {
     /// The followed wall's name, for the bar.
     pub path_name: Option<String>,
     drag: Option<Drag>,
-    ghosts: Vec<[Vec3; 2]>,
+    ghosts: Vec<Piece>,
     marks: Vec<[Vec3; 2]>,
 }
 
@@ -452,11 +454,13 @@ fn array_tool(
     camera: Single<(&Camera, &GlobalTransform), With<ViewportCamera>>,
     mut ray_cast: MeshRayCast,
     (mut commands, mut ids, mut counter): (Commands, ResMut<ObjectIds>, ResMut<SelectionCounter>),
-    (selected, parents, globals, bounds): (
+    (selected, parents, globals, bounds, drawn, wholes): (
         Query<Entity, With<Selected>>,
         Query<&ChildOf>,
         Query<&GlobalTransform>,
         Query<&Aabb>,
+        Drawn,
+        Wholes,
     ),
     objects: Query<SnapshotItem>,
     pickable: Query<(), (With<ObjectId>, Without<Ground>)>,
@@ -607,7 +611,7 @@ fn array_tool(
                 }
             }
             ArrayMode::Ring => {
-                let is_object = |entity| pickable.contains(entity);
+                let is_object = |entity| pickable.contains(wholes.of(entity));
                 let settings = MeshRayCastSettings::default()
                     .with_filter(&is_object)
                     .always_early_exit();
@@ -616,7 +620,7 @@ fn array_tool(
                 let arc = first
                     .as_ref()
                     .filter(|_| !snapping::bypass_held(&keys))
-                    .and_then(|(entity, _)| walls.get(*entity).ok())
+                    .and_then(|(entity, _)| walls.get(wholes.of(*entity)).ok())
                     .and_then(|w| Some((w.2.arc()?.0, w.2.elevation)));
                 let hit = first.map(|(_, hit)| hit.point).or_else(|| {
                     let d = ray.intersect_plane(Vec3::ZERO, InfinitePlane3d::new(Vec3::Y))?;
@@ -647,12 +651,12 @@ fn array_tool(
                 }
             }
             ArrayMode::Wall => {
-                let is_object = |entity| pickable.contains(entity);
+                let is_object = |entity| pickable.contains(wholes.of(entity));
                 let settings = MeshRayCastSettings::default()
                     .with_filter(&is_object)
                     .always_early_exit();
                 if let Some((entity, _)) = ray_cast.cast_ray(ray, &settings).first()
-                    && let Ok((_, id, wall, _)) = walls.get(*entity)
+                    && let Ok((_, id, wall, _)) = walls.get(wholes.of(*entity))
                 {
                     edit.readout = Some(format!(
                         "Click: follow this wall ({:.2} m)",
@@ -676,12 +680,14 @@ fn array_tool(
     }
 
     // What the copies will be.
-    for move_ in &moves {
-        edit.ghosts.extend(
-            outlines
-                .iter()
-                .map(|[a, b]| [move_.transform_point(*a), move_.transform_point(*b)]),
-        );
+    if edit.selected > 0 {
+        let whole: Vec<_> = roots.iter().flat_map(|root| drawn.under(*root)).collect();
+        for move_ in moves.iter().take(crate::ghost::MAX_SHAPES) {
+            let place = move_.to_matrix();
+            edit.ghosts.extend(whole.iter().map(|(mesh, at)| {
+                Piece::Shared(mesh.clone(), Transform::from_matrix(place * at.to_matrix()))
+            }));
+        }
     }
     match edit.settings.mode {
         ArrayMode::Ring => {
@@ -716,7 +722,7 @@ fn array_tool(
     if moves.is_empty() {
         edit.note = Some(
             match edit.settings.mode {
-                ArrayMode::Line => "Set a step first: drag in the viewport",
+                ArrayMode::Line => "Set a step first: drag in the view",
                 ArrayMode::Ring => "Set a turn or a rise first",
                 ArrayMode::Wall if path.is_none() => "Click a wall to follow first",
                 ArrayMode::Wall => "No room along this wall: shorter spacing, or the other way",
@@ -754,7 +760,7 @@ fn array_tool(
         }
     }
     let label = format!(
-        "Array {} × {}",
+        "Repeat {} × {}",
         moves.len(),
         match roots.len() {
             1 => "object".to_owned(),
@@ -774,12 +780,17 @@ fn array_tool(
     ));
 }
 
-fn draw_preview(edit: Res<ArrayEdit>, tool: Res<EditorTool>, mut gizmos: Gizmos<ArrayGizmos>) {
+fn draw_preview(
+    edit: Res<ArrayEdit>,
+    tool: Res<EditorTool>,
+    mut gizmos: Gizmos<ArrayGizmos>,
+    mut ghosts: ResMut<Ghosts>,
+) {
     if *tool != EditorTool::Array {
         return;
     }
-    for [a, b] in &edit.ghosts {
-        gizmos.line(*a, *b, Color::srgba(1.0, 1.0, 1.0, 0.8));
+    if !edit.ghosts.is_empty() {
+        ghosts.show("array", Fit::Ready, edit.ghosts.clone());
     }
     for [a, b] in &edit.marks {
         gizmos.line(*a, *b, Color::srgb(1.0, 0.62, 0.2));

@@ -135,7 +135,7 @@ fn follow_switch(
     }
 }
 
-fn close_on_exit(mut exits: MessageReader<AppExit>, mut connection: ResMut<Connection>) {
+pub(crate) fn close_on_exit(mut exits: MessageReader<AppExit>, mut connection: ResMut<Connection>) {
     if exits.read().next().is_some() {
         connection.server = None;
     }

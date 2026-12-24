@@ -16,8 +16,8 @@ use bevy_egui::input::EguiWantsInput;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass};
 
 use crate::camera::{ViewportCamera, ViewportRegion};
+use crate::ghost::{Drawn, Fit, GhostStage, Ghosts, Piece};
 use crate::gizmo::GizmoInteraction;
-use crate::glass::{GlassKind, GlassSurfaces};
 use crate::history::{
     self, Change, EditRequest, History, HistoryRequest, ObjectSnapshot, SnapshotItem, Transaction,
 };
@@ -64,7 +64,8 @@ impl Plugin for PlacementPlugin {
                 PostUpdate,
                 draw_placement_preview
                     .after(TransformSystems::Propagate)
-                    .after(CameraUpdateSystems),
+                    .after(CameraUpdateSystems)
+                    .before(GhostStage),
             )
             .add_systems(
                 EguiPrimaryContextPass,
@@ -180,6 +181,8 @@ pub struct PlacementPreview {
     pub bounds_max: Vec3,
     pub colliding: bool,
     pub label: String,
+    /// What it looks like, around its own origin.
+    pub shapes: Vec<(Handle<Mesh>, Mat4)>,
 }
 
 #[derive(Default, Reflect, GizmoConfigGroup)]
@@ -482,6 +485,7 @@ pub struct ActivePlaceSession {
     bounds_min: Vec3,
     bounds_max: Vec3,
     label: String,
+    shapes: Vec<(Handle<Mesh>, Mat4)>,
     request_move: bool,
     request_duplicate: bool,
 }
@@ -522,7 +526,7 @@ fn place_session_input(
     ),
     window: Single<&Window, With<PrimaryWindow>>,
     camera: Single<(&Camera, &GlobalTransform), With<ViewportCamera>>,
-    (selected, parents, children_q, bounds_q, globals, objects_snap, ids_q): (
+    (selected, parents, children_q, bounds_q, globals, objects_snap, ids_q, drawn): (
         Query<Entity, With<Selected>>,
         Query<&ChildOf>,
         Query<&Children>,
@@ -530,6 +534,7 @@ fn place_session_input(
         Query<&GlobalTransform>,
         Query<SnapshotItem>,
         Query<(Entity, &ObjectId)>,
+        Drawn,
     ),
     (mut ray_cast, scene_aabbs, scene_objs, walls, face_meshes, detail_meshes, path_pieces): (
         MeshRayCast,
@@ -602,6 +607,13 @@ fn place_session_input(
         session.bounds_min = bmin;
         session.bounds_max = bmax;
         session.label = label;
+        // Around its own origin; the placement brings its own scale.
+        let own = Transform::from_scale(base_scale).to_matrix() * root_global.to_matrix().inverse();
+        session.shapes = drawn
+            .under(root)
+            .into_iter()
+            .map(|(mesh, at)| (mesh, own * at.to_matrix()))
+            .collect();
     }
 
     if !session.active() {
@@ -730,6 +742,7 @@ fn place_session_input(
     preview.bounds_max = session.bounds_max;
     preview.colliding = colliding;
     preview.label = session.label.clone();
+    preview.shapes.clone_from(&session.shapes);
 
     // Commit on left click — NEVER blocked by `colliding`.
     if !mouse.just_pressed(MouseButton::Left) {
@@ -786,7 +799,7 @@ fn place_session_input(
             let existing: HashMap<ObjectId, Entity> =
                 ids_q.iter().map(|(e, id)| (*id, e)).collect();
             let mut remap = HashMap::new();
-            let copies: Vec<ObjectSnapshot> = snapshots
+            let mut copies: Vec<ObjectSnapshot> = snapshots
                 .iter()
                 .enumerate()
                 .map(|(idx, original)| {
@@ -811,6 +824,7 @@ fn place_session_input(
                     snap
                 })
                 .collect();
+            crate::copies::rebind(&mut copies, &remap);
             for e in &selected {
                 commands.entity(e).remove::<Selected>();
             }
@@ -840,39 +854,31 @@ fn draw_placement_preview(
     mut gizmos: Gizmos<PlacementGizmos>,
     preview: Res<PlacementPreview>,
     capture: Res<Capture>,
+    mut ghosts: ResMut<Ghosts>,
 ) {
     if !preview.active || capture.hiding() {
         return;
     }
-    let color = if preview.colliding {
-        Color::srgb(1.0, 0.28, 0.18)
+    let (fit, color) = if preview.colliding {
+        (Fit::Overlaps, Color::srgb(1.0, 0.72, 0.26))
     } else {
-        Color::srgb(0.25, 0.85, 0.95)
+        (Fit::Ready, Color::srgb(0.36, 0.64, 1.0))
     };
-    let c = box_corners(preview.bounds_min, preview.bounds_max)
-        .map(|p| preview.transform.transform_point(p));
-    let edges = [
-        (0, 1),
-        (1, 3),
-        (3, 2),
-        (2, 0),
-        (4, 5),
-        (5, 7),
-        (7, 6),
-        (6, 4),
-        (0, 4),
-        (1, 5),
-        (2, 6),
-        (3, 7),
-    ];
-    for (a, b) in edges {
-        gizmos.line(c[a], c[b], color);
-    }
-    if preview.colliding {
-        // Cross diagonals highlight overlap clearly while still allowing drop.
-        gizmos.line(c[0], c[7], color);
-        gizmos.line(c[1], c[6], color);
-    }
+    let at = preview.transform.to_matrix();
+    let shapes = preview
+        .shapes
+        .iter()
+        .map(|(mesh, own)| Piece::Shared(mesh.clone(), Transform::from_matrix(at * *own)))
+        .collect();
+    ghosts.show("placement", fit, shapes);
+    ghosts.say(
+        fit,
+        if preview.colliding {
+            format!("{}  ·  runs into something", preview.label)
+        } else {
+            preview.label.clone()
+        },
+    );
     // Draw surface anchor ring and outward normal arrow.
     let n = preview.normal.normalize_or(Vec3::Y);
     let rot = if n.dot(Vec3::Z) < -0.9999 {
@@ -901,7 +907,6 @@ fn placement_panel(
     mut session: ResMut<ActivePlaceSession>,
     snapping: Res<Snapping>,
     capture: Res<Capture>,
-    mut glass: ResMut<GlassSurfaces>,
     mut commands: Commands,
     mut history: ResMut<History>,
     mut edits: MessageWriter<EditRequest>,
@@ -925,7 +930,6 @@ fn placement_panel(
         return Ok(());
     }
     let egui_ctx = ctx.ctx_mut()?;
-    let mut open = !crate::workspace::chrome::take_evicted(egui_ctx, "Interior placement");
 
     let roots = history::selected_roots(&selected_only, &parents);
     let movable_roots = roots
@@ -971,163 +975,146 @@ fn placement_panel(
     let rot_step = snapping.rotate_step().unwrap_or(15.0);
     let mut post_edit: Option<(Entity, ObjectId, Transform, Placement, Placement, bool)> = None;
 
-    let frame = crate::workspace::chrome::safe_window(egui_ctx, "Interior placement", 322.0, true)
-        .frame(crate::workspace::chrome::glass_window_frame())
-        .open(&mut open)
-        .default_width(292.0)
-        .resizable(false)
-        .show(egui_ctx, |ui| {
-            ui.strong("Placement mode");
+    crate::workspace::docks::drawer(egui_ctx, "interior_placement", true, |ui| {
+        ui.strong("Placement mode");
+        ui.horizontal_wrapped(|ui| {
+            for mode in PlacementMode::ALL {
+                ui.selectable_value(&mut settings.mode, mode, mode.label());
+            }
+        });
+        if settings.mode == PlacementMode::Surface {
+            crate::workspace::chrome::checkbox(ui, &mut settings.keep_world_up, "Keep upright");
+        }
+
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label("Distance");
+            ui.add(
+                egui::DragValue::new(&mut settings.surface_offset)
+                    .range(-5.0..=5.0)
+                    .speed(0.01)
+                    .max_decimals(3)
+                    .suffix(" m"),
+            );
+            if ui.small_button("0").clicked() {
+                settings.surface_offset = 0.0;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Rotate");
+            ui.add(
+                egui::DragValue::new(&mut settings.rotation_deg)
+                    .range(-360.0..=360.0)
+                    .speed(1.0)
+                    .max_decimals(1)
+                    .suffix("°"),
+            );
+            if ui.small_button(format!("-{rot_step:.0}°")).clicked() {
+                settings.rotation_deg = (settings.rotation_deg - rot_step).rem_euclid(360.0);
+            }
+            if ui.small_button(format!("+{rot_step:.0}°")).clicked() {
+                settings.rotation_deg = (settings.rotation_deg + rot_step).rem_euclid(360.0);
+            }
+        });
+
+        if preview.active {
+            ui.separator();
+            if preview.colliding {
+                ui.label(
+                    RichText::new("Overlap detected (placement allowed)")
+                        .color(Color32::from_rgb(255, 110, 85)),
+                );
+            } else {
+                ui.weak(format!("Placing {} (clear)", preview.label));
+            }
+        }
+
+        ui.separator();
+        ui.strong("Selection");
+        ui.horizontal_wrapped(|ui| {
+            let can_place = primary.is_some_and(|p| p.4);
+            if ui
+                .add_enabled(can_place, egui::Button::new("Place at cursor"))
+                .on_hover_text("Move the selected object by the Placement settings")
+                .clicked()
+            {
+                session.request_move = true;
+            }
+            if ui
+                .add_enabled(can_place, egui::Button::new("Duplicate & place"))
+                .on_hover_text(
+                    "Duplicate and place again (Ctrl+Shift+D; Shift+click places several)",
+                )
+                .clicked()
+            {
+                session.request_duplicate = true;
+            }
+            if session.active() && ui.button("Cancel").clicked() {
+                session.cancel();
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(movable_roots >= 2, egui::Button::new("Group (Ctrl+G)"))
+                .on_hover_text("Group selected objects so they move, duplicate and delete together")
+                .clicked()
+            {
+                edits.write(EditRequest::GroupSelected);
+            }
+            if ui
+                .add_enabled(any_group, egui::Button::new("Ungroup"))
+                .on_hover_text("Ungroup selected group (Ctrl+Shift+G)")
+                .clicked()
+            {
+                edits.write(EditRequest::UngroupSelected);
+            }
+        });
+
+        // After-placement offset & mode editing on selected object.
+        if let Some((entity, obj_id, cur_xf, Some(before_pl), true)) = primary {
+            ui.separator();
+            ui.strong("Distance of the placed object");
+            let mut next = before_pl;
+            let mut dragging = false;
             ui.horizontal_wrapped(|ui| {
                 for mode in PlacementMode::ALL {
-                    ui.selectable_value(&mut settings.mode, mode, mode.label());
+                    ui.selectable_value(&mut next.mode, mode, mode.label());
                 }
             });
-            if settings.mode == PlacementMode::Surface {
-                ui.checkbox(&mut settings.keep_world_up, "Keep world up");
+            if next.mode == PlacementMode::Surface {
+                crate::workspace::chrome::checkbox(ui, &mut next.keep_world_up, "Keep upright");
             }
-
-            ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label("Offset");
-                ui.add(
-                    egui::DragValue::new(&mut settings.surface_offset)
+                ui.label("Distance");
+                let r = ui.add(
+                    egui::DragValue::new(&mut next.surface_offset)
                         .range(-5.0..=5.0)
                         .speed(0.01)
                         .max_decimals(3)
                         .suffix(" m"),
                 );
-                if ui.small_button("0").clicked() {
-                    settings.surface_offset = 0.0;
-                }
+                dragging |= r.dragged() || r.has_focus();
             });
             ui.horizontal(|ui| {
                 ui.label("Rotate");
-                ui.add(
-                    egui::DragValue::new(&mut settings.rotation_deg)
+                let r = ui.add(
+                    egui::DragValue::new(&mut next.rotation_deg)
                         .range(-360.0..=360.0)
                         .speed(1.0)
                         .max_decimals(1)
                         .suffix("°"),
                 );
+                dragging |= r.dragged() || r.has_focus();
                 if ui.small_button(format!("-{rot_step:.0}°")).clicked() {
-                    settings.rotation_deg = (settings.rotation_deg - rot_step).rem_euclid(360.0);
+                    next.rotation_deg = (next.rotation_deg - rot_step).rem_euclid(360.0);
                 }
                 if ui.small_button(format!("+{rot_step:.0}°")).clicked() {
-                    settings.rotation_deg = (settings.rotation_deg + rot_step).rem_euclid(360.0);
+                    next.rotation_deg = (next.rotation_deg + rot_step).rem_euclid(360.0);
                 }
             });
-
-            if preview.active {
-                ui.separator();
-                if preview.colliding {
-                    ui.label(
-                        RichText::new("Overlap detected (placement allowed)")
-                            .color(Color32::from_rgb(255, 110, 85)),
-                    );
-                } else {
-                    ui.weak(format!("Placing {} (clear)", preview.label));
-                }
-            }
-
-            ui.separator();
-            ui.strong("Selection");
-            ui.horizontal_wrapped(|ui| {
-                let can_place = primary.is_some_and(|p| p.4);
-                if ui
-                    .add_enabled(can_place, egui::Button::new("Place at cursor"))
-                    .on_hover_text("Reposition selected object using active placement mode")
-                    .clicked()
-                {
-                    session.request_move = true;
-                }
-                if ui
-                    .add_enabled(can_place, egui::Button::new("Duplicate & place"))
-                    .on_hover_text(
-                        "Duplicate keeping placement mode (Ctrl+Shift+D; Shift+click to stamp)",
-                    )
-                    .clicked()
-                {
-                    session.request_duplicate = true;
-                }
-                if session.active() && ui.button("Cancel").clicked() {
-                    session.cancel();
-                }
-            });
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(movable_roots >= 2, egui::Button::new("Group (Ctrl+G)"))
-                    .on_hover_text(
-                        "Group selected objects so they move, duplicate and delete together",
-                    )
-                    .clicked()
-                {
-                    edits.write(EditRequest::GroupSelected);
-                }
-                if ui
-                    .add_enabled(any_group, egui::Button::new("Ungroup"))
-                    .on_hover_text("Ungroup selected group (Ctrl+Shift+G)")
-                    .clicked()
-                {
-                    edits.write(EditRequest::UngroupSelected);
-                }
-            });
-
-            // After-placement offset & mode editing on selected object.
-            if let Some((entity, obj_id, cur_xf, Some(before_pl), true)) = primary {
-                ui.separator();
-                ui.strong("Placed object offsets");
-                let mut next = before_pl;
-                let mut dragging = false;
-                ui.horizontal_wrapped(|ui| {
-                    for mode in PlacementMode::ALL {
-                        ui.selectable_value(&mut next.mode, mode, mode.label());
-                    }
-                });
-                if next.mode == PlacementMode::Surface {
-                    ui.checkbox(&mut next.keep_world_up, "Keep world up");
-                }
-                ui.horizontal(|ui| {
-                    ui.label("Offset");
-                    let r = ui.add(
-                        egui::DragValue::new(&mut next.surface_offset)
-                            .range(-5.0..=5.0)
-                            .speed(0.01)
-                            .max_decimals(3)
-                            .suffix(" m"),
-                    );
-                    dragging |= r.dragged() || r.has_focus();
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Rotate");
-                    let r = ui.add(
-                        egui::DragValue::new(&mut next.rotation_deg)
-                            .range(-360.0..=360.0)
-                            .speed(1.0)
-                            .max_decimals(1)
-                            .suffix("°"),
-                    );
-                    dragging |= r.dragged() || r.has_focus();
-                    if ui.small_button(format!("-{rot_step:.0}°")).clicked() {
-                        next.rotation_deg = (next.rotation_deg - rot_step).rem_euclid(360.0);
-                    }
-                    if ui.small_button(format!("+{rot_step:.0}°")).clicked() {
-                        next.rotation_deg = (next.rotation_deg + rot_step).rem_euclid(360.0);
-                    }
-                });
-                post_edit = Some((entity, obj_id, cur_xf, before_pl, next, dragging));
-            }
-        });
-
-    if let Some(frame) = frame {
-        glass.push_logical(
-            frame.response.rect,
-            f32::from(crate::workspace::chrome::PANEL_RADIUS),
-            GlassKind::Sheet,
-            egui_ctx.pixels_per_point(),
-        );
-    }
-    settings.open = open;
+            post_edit = Some((entity, obj_id, cur_xf, before_pl, next, dragging));
+        }
+    });
 
     if let Some((entity, obj_id, cur_xf, before_pl, next_pl, dragging)) = post_edit {
         if next_pl != before_pl {

@@ -6,11 +6,11 @@ use std::path::PathBuf;
 
 use bevy::prelude::*;
 use bevy_egui::EguiContexts;
-use bevy_egui::egui::{self, pos2};
+use bevy_egui::egui;
 
-use super::chrome::{MUTED, glass_window_frame, show_glass_area};
-use crate::camera::SafeViewport;
-use crate::glass::{GlassKind, GlassSurfaces};
+use super::chrome::MUTED;
+use super::docks;
+use crate::glass::GlassSurfaces;
 use crate::history::{Change, History, Transaction};
 use crate::library::Library;
 use crate::look::Capture;
@@ -34,7 +34,7 @@ fn asset_picker(
 ) -> bool {
     let mut changed = false;
     let current = match slot {
-        None => "Procedural".to_owned(),
+        None => "Built-in".to_owned(),
         Some(path) => catalog
             .iter()
             .find(|(p, _, _)| p == path)
@@ -58,7 +58,7 @@ fn asset_picker(
             .selected_text(current)
             .width(150.0)
             .show_ui(ui, |ui| {
-                if ui.selectable_label(slot.is_none(), "Procedural").clicked() && slot.is_some() {
+                if ui.selectable_label(slot.is_none(), "Built-in").clicked() && slot.is_some() {
                     *slot = None;
                     changed = true;
                 }
@@ -87,7 +87,6 @@ pub(super) fn fence_bar(
     mut draw: ResMut<FenceDraw>,
     mut library: ResMut<Library>,
     mut history: ResMut<History>,
-    safe: Res<SafeViewport>,
     mut glass: ResMut<GlassSurfaces>,
     capture: Res<Capture>,
     mut open_edit: Local<OpenFenceEdit>,
@@ -96,116 +95,103 @@ pub(super) fn fence_bar(
     if capture.hiding() {
         return Ok(());
     }
-    let Some(viewport) = safe.0 else {
-        return Ok(());
-    };
     let ctx = contexts.ctx_mut()?;
     let catalog = library.catalog_entries();
 
     // 1. Top capsule bar when the Fence/Railing Path tool is active.
     if *tool == EditorTool::Fence {
-        show_glass_area(
-            ctx,
-            &mut glass,
-            "fence_bar",
-            pos2(viewport.center().x, viewport.top()),
-            egui::Align2::CENTER_TOP,
-            egui::Margin::symmetric(10, 6),
-            GlassKind::Capsule,
-            |ui| {
-                ui.set_max_width((viewport.width() - 24.0).max(240.0));
-                ui.horizontal_wrapped(|ui| {
-                    for style in RailStyle::ALL {
-                        let label = if style == RailStyle::None {
-                            "Posts only"
-                        } else {
-                            style.label()
-                        };
-                        if ui
-                            .selectable_label(defaults.style == style, label)
-                            .clicked()
-                        {
-                            defaults.style = style;
-                        }
+        docks::bar(ctx, &mut glass, "fence_bar", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for style in RailStyle::ALL {
+                    let label = if style == RailStyle::None {
+                        "Posts only"
+                    } else {
+                        style.label()
+                    };
+                    if ui
+                        .selectable_label(defaults.style == style, label)
+                        .clicked()
+                    {
+                        defaults.style = style;
                     }
-                    ui.separator();
-                    ui.add(
-                        egui::DragValue::new(&mut defaults.height)
-                            .range(0.2..=6.0)
-                            .speed(0.01)
-                            .max_decimals(2)
-                            .prefix("H ")
-                            .suffix(" m"),
-                    )
-                    .on_hover_text("Fence / railing height");
-                    ui.add(
-                        egui::DragValue::new(&mut defaults.spacing)
-                            .range(MIN_SPACING..=MAX_SPACING)
-                            .speed(0.02)
-                            .max_decimals(2)
-                            .prefix("Spacing ")
-                            .suffix(" m"),
-                    )
-                    .on_hover_text("Target modular post / panel spacing");
-                    ui.checkbox(&mut defaults.closed, "Closed")
-                        .on_hover_text("Close the loop when finishing with 3+ points");
-                    ui.separator();
-                    ui.menu_button("Pieces", |ui| {
-                        ui.label("Library assets (leave Procedural for built-in railing)");
-                        if asset_picker(ui, "def_post", "Post", &mut defaults.assets.post, &catalog)
-                            && let Some(p) = &defaults.assets.post
-                        {
-                            library.request_load(p);
-                        }
-                        if asset_picker(
-                            ui,
-                            "def_panel",
-                            "Panel",
-                            &mut defaults.assets.panel,
-                            &catalog,
-                        ) && let Some(p) = &defaults.assets.panel
-                        {
-                            library.request_load(p);
-                        }
-                        if asset_picker(
-                            ui,
-                            "def_corner",
-                            "Corner",
-                            &mut defaults.assets.corner,
-                            &catalog,
-                        ) && let Some(p) = &defaults.assets.corner
-                        {
-                            library.request_load(p);
-                        }
-                        if asset_picker(ui, "def_end", "End", &mut defaults.assets.end, &catalog)
-                            && let Some(p) = &defaults.assets.end
-                        {
-                            library.request_load(p);
-                        }
-                    });
-                    if draw.drawing() {
-                        ui.separator();
-                        ui.label(
-                            egui::RichText::new(format!("{} pts", draw.points.len())).color(MUTED),
-                        );
-                        if ui
-                            .add_enabled(draw.points.len() >= 2, egui::Button::new("Finish"))
-                            .on_hover_text("Commit path (Enter or Right-click)")
-                            .clicked()
-                        {
-                            draw.commit_requested = true;
-                        }
-                        if ui
-                            .button("Cancel")
-                            .on_hover_text("Discard draft (Esc)")
-                            .clicked()
-                        {
-                            draw.cancel_requested = true;
-                        }
+                }
+                ui.separator();
+                ui.add(
+                    egui::DragValue::new(&mut defaults.height)
+                        .range(0.2..=6.0)
+                        .speed(0.01)
+                        .max_decimals(2)
+                        .prefix("H ")
+                        .suffix(" m"),
+                )
+                .on_hover_text("Fence / railing height");
+                ui.add(
+                    egui::DragValue::new(&mut defaults.spacing)
+                        .range(MIN_SPACING..=MAX_SPACING)
+                        .speed(0.02)
+                        .max_decimals(2)
+                        .prefix("Spacing ")
+                        .suffix(" m"),
+                )
+                .on_hover_text("Distance between posts");
+                crate::workspace::chrome::checkbox(ui, &mut defaults.closed, "Closed")
+                    .on_hover_text("Close the loop when finishing with 3+ points");
+                ui.separator();
+                ui.menu_button("Pieces", |ui| {
+                    ui.label("Library assets (leave Built-in for TECTA's own railing)");
+                    if asset_picker(ui, "def_post", "Post", &mut defaults.assets.post, &catalog)
+                        && let Some(p) = &defaults.assets.post
+                    {
+                        library.request_load(p);
+                    }
+                    if asset_picker(
+                        ui,
+                        "def_panel",
+                        "Panel",
+                        &mut defaults.assets.panel,
+                        &catalog,
+                    ) && let Some(p) = &defaults.assets.panel
+                    {
+                        library.request_load(p);
+                    }
+                    if asset_picker(
+                        ui,
+                        "def_corner",
+                        "Corner",
+                        &mut defaults.assets.corner,
+                        &catalog,
+                    ) && let Some(p) = &defaults.assets.corner
+                    {
+                        library.request_load(p);
+                    }
+                    if asset_picker(ui, "def_end", "End", &mut defaults.assets.end, &catalog)
+                        && let Some(p) = &defaults.assets.end
+                    {
+                        library.request_load(p);
                     }
                 });
-            },
-        );
+                if draw.drawing() {
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new(format!("{} pts", draw.points.len())).color(MUTED),
+                    );
+                    if ui
+                        .add_enabled(draw.points.len() >= 2, egui::Button::new("Finish"))
+                        .on_hover_text("Commit path (Enter or Right-click)")
+                        .clicked()
+                    {
+                        draw.commit_requested = true;
+                    }
+                    if ui
+                        .button("Cancel")
+                        .on_hover_text("Discard draft (Esc)")
+                        .clicked()
+                    {
+                        draw.cancel_requested = true;
+                    }
+                }
+            });
+        });
     }
 
     // 2. Selected FencePath inspector (parameters, library assets, control points).
@@ -247,178 +233,164 @@ pub(super) fn fence_bar(
     let mut continuous_active = false;
     let mut discrete_edit: Option<(&'static str, FencePath)> = None;
 
-    let frame = crate::workspace::chrome::safe_window(ctx, "Fence & railing", 306.0, false)
-        .frame(glass_window_frame())
-        .default_width(276.0)
-        .resizable(false)
-        .show(ctx, |ui| {
-            let layout = PathLayout::compute(&fence);
-            let mode = if layout.closed { "closed" } else { "open" };
-            ui.label(
-                egui::RichText::new(format!(
-                    "{} pts ({mode}) · {:.2} m · {} pieces",
-                    fence.points.len(),
-                    layout.total_length,
-                    layout.placements.len()
-                ))
-                .color(MUTED),
-            );
-            ui.separator();
+    docks::settings(ctx, &mut glass, "Fence & railing", 320.0, |ui| {
+        let layout = PathLayout::compute(&fence);
+        let mode = if layout.closed { "closed" } else { "open" };
+        ui.label(
+            egui::RichText::new(format!(
+                "{} pts ({mode}) · {:.2} m · {} pieces",
+                fence.points.len(),
+                layout.total_length,
+                layout.placements.len()
+            ))
+            .color(MUTED),
+        );
+        ui.separator();
 
-            // Style
-            ui.horizontal_wrapped(|ui| {
-                for style in RailStyle::ALL {
-                    let label = if style == RailStyle::None {
-                        "Posts only"
-                    } else {
-                        style.label()
-                    };
-                    if ui.selectable_label(fence.style == style, label).clicked()
-                        && fence.style != style
-                    {
-                        let mut next = fence.clone();
-                        next.style = style;
-                        discrete_edit = Some(("Change fence style", next));
-                    }
+        // Style
+        ui.horizontal_wrapped(|ui| {
+            for style in RailStyle::ALL {
+                let label = if style == RailStyle::None {
+                    "Posts only"
+                } else {
+                    style.label()
+                };
+                if ui.selectable_label(fence.style == style, label).clicked()
+                    && fence.style != style
+                {
+                    let mut next = fence.clone();
+                    next.style = style;
+                    discrete_edit = Some(("Change fence style", next));
                 }
-            });
-
-            // Dimensions (continuous drag)
-            egui::Grid::new("fence_dims")
-                .num_columns(2)
-                .spacing([8.0, 4.0])
-                .show(ui, |ui| {
-                    ui.label("Height");
-                    let r = ui.add(
-                        egui::DragValue::new(&mut fence.height)
-                            .range(0.2..=6.0)
-                            .speed(0.01)
-                            .max_decimals(2)
-                            .suffix(" m"),
-                    );
-                    continuous_active |= r.dragged() || r.has_focus();
-                    ui.end_row();
-
-                    ui.label("Spacing");
-                    let r = ui.add(
-                        egui::DragValue::new(&mut fence.spacing)
-                            .range(MIN_SPACING..=MAX_SPACING)
-                            .speed(0.02)
-                            .max_decimals(2)
-                            .suffix(" m"),
-                    );
-                    continuous_active |= r.dragged() || r.has_focus();
-                    ui.end_row();
-
-                    ui.label("Elevation");
-                    let r = ui.add(
-                        egui::DragValue::new(&mut fence.elevation)
-                            .range(-100.0..=200.0)
-                            .speed(0.02)
-                            .max_decimals(2)
-                            .suffix(" m"),
-                    );
-                    continuous_active |= r.dragged() || r.has_focus();
-                    ui.end_row();
-                });
-
-            let mut closed = fence.closed;
-            if ui
-                .add_enabled(
-                    fence.points.len() >= 3,
-                    egui::Checkbox::new(&mut closed, "Closed loop"),
-                )
-                .changed()
-            {
-                let mut next = fence.clone();
-                next.closed = closed;
-                discrete_edit = Some(("Toggle fence loop", next));
             }
-
-            ui.separator();
-            ui.strong("Modular pieces");
-            let mut next_assets = fence.assets.clone();
-            let mut assets_changed = false;
-            assets_changed |= asset_picker(ui, "sel_post", "Post", &mut next_assets.post, &catalog);
-            assets_changed |=
-                asset_picker(ui, "sel_panel", "Panel", &mut next_assets.panel, &catalog);
-            assets_changed |= asset_picker(
-                ui,
-                "sel_corner",
-                "Corner",
-                &mut next_assets.corner,
-                &catalog,
-            );
-            assets_changed |= asset_picker(ui, "sel_end", "End", &mut next_assets.end, &catalog);
-            if assets_changed {
-                for p in next_assets.iter() {
-                    library.request_load(p);
-                }
-                let mut next = fence.clone();
-                next.assets = next_assets;
-                discrete_edit = Some(("Assign fence asset", next));
-            }
-
-            ui.separator();
-            ui.strong("Control points");
-            ui.weak("Drag points in viewport, click midpoints to insert, right-click to delete.");
-            let seg_count = fence.raw_segment_count();
-            let can_delete = fence.points.len() > 2;
-            egui::ScrollArea::vertical()
-                .id_salt("fence_points_scroll")
-                .max_height(150.0)
-                .show(ui, |ui| {
-                    for i in 0..fence.points.len() {
-                        ui.horizontal(|ui| {
-                            ui.label(format!("{i}"));
-                            let rx = ui.add(
-                                egui::DragValue::new(&mut fence.points[i].x)
-                                    .speed(0.02)
-                                    .max_decimals(2)
-                                    .prefix("X "),
-                            );
-                            let rz = ui.add(
-                                egui::DragValue::new(&mut fence.points[i].y)
-                                    .speed(0.02)
-                                    .max_decimals(2)
-                                    .prefix("Z "),
-                            );
-                            continuous_active |=
-                                rx.dragged() || rx.has_focus() || rz.dragged() || rz.has_focus();
-                            if i < seg_count
-                                && ui
-                                    .small_button("+")
-                                    .on_hover_text("Insert point on next segment")
-                                    .clicked()
-                            {
-                                let mut next = fence.clone();
-                                if next.insert_on_segment(i, 0.5).is_some() {
-                                    discrete_edit = Some(("Insert fence point", next));
-                                }
-                            }
-                            if ui
-                                .add_enabled(can_delete, egui::Button::new("×").small())
-                                .on_hover_text("Remove point")
-                                .clicked()
-                            {
-                                let mut next = fence.clone();
-                                if next.remove_point(i).is_some() {
-                                    discrete_edit = Some(("Delete fence point", next));
-                                }
-                            }
-                        });
-                    }
-                });
         });
 
-    if let Some(frame) = frame {
-        glass.push_logical(
-            frame.response.rect,
-            f32::from(super::chrome::PANEL_RADIUS),
-            GlassKind::Sheet,
-            ctx.pixels_per_point(),
+        // Dimensions (continuous drag)
+        super::chrome::properties("fence_dims").show(ui, |ui| {
+            ui.label("Height");
+            let r = ui.add_sized(
+                super::chrome::field(ui),
+                egui::DragValue::new(&mut fence.height)
+                    .range(0.2..=6.0)
+                    .speed(0.01)
+                    .max_decimals(2)
+                    .suffix(" m"),
+            );
+            continuous_active |= r.dragged() || r.has_focus();
+            ui.end_row();
+
+            ui.label("Spacing");
+            let r = ui.add_sized(
+                super::chrome::field(ui),
+                egui::DragValue::new(&mut fence.spacing)
+                    .range(MIN_SPACING..=MAX_SPACING)
+                    .speed(0.02)
+                    .max_decimals(2)
+                    .suffix(" m"),
+            );
+            continuous_active |= r.dragged() || r.has_focus();
+            ui.end_row();
+
+            ui.label("Height from ground");
+            let r = ui.add_sized(
+                super::chrome::field(ui),
+                egui::DragValue::new(&mut fence.elevation)
+                    .range(-100.0..=200.0)
+                    .speed(0.02)
+                    .max_decimals(2)
+                    .suffix(" m"),
+            );
+            continuous_active |= r.dragged() || r.has_focus();
+            ui.end_row();
+        });
+
+        let mut closed = fence.closed;
+        if ui
+            .add_enabled(
+                fence.points.len() >= 3,
+                crate::workspace::chrome::Check::new(&mut closed, "Closed loop"),
+            )
+            .changed()
+        {
+            let mut next = fence.clone();
+            next.closed = closed;
+            discrete_edit = Some(("Toggle fence loop", next));
+        }
+
+        ui.separator();
+        ui.strong("Repeated pieces");
+        let mut next_assets = fence.assets.clone();
+        let mut assets_changed = false;
+        assets_changed |= asset_picker(ui, "sel_post", "Post", &mut next_assets.post, &catalog);
+        assets_changed |= asset_picker(ui, "sel_panel", "Panel", &mut next_assets.panel, &catalog);
+        assets_changed |= asset_picker(
+            ui,
+            "sel_corner",
+            "Corner",
+            &mut next_assets.corner,
+            &catalog,
         );
-    }
+        assets_changed |= asset_picker(ui, "sel_end", "End", &mut next_assets.end, &catalog);
+        if assets_changed {
+            for p in next_assets.iter() {
+                library.request_load(p);
+            }
+            let mut next = fence.clone();
+            next.assets = next_assets;
+            discrete_edit = Some(("Assign fence asset", next));
+        }
+
+        ui.separator();
+        ui.strong("Control points");
+        ui.weak("Drag points in the view, click midpoints to insert, right-click to delete.");
+        let seg_count = fence.raw_segment_count();
+        let can_delete = fence.points.len() > 2;
+        egui::ScrollArea::vertical()
+            .id_salt("fence_points_scroll")
+            .max_height(150.0)
+            .show(ui, |ui| {
+                for i in 0..fence.points.len() {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{i}"));
+                        let rx = ui.add(
+                            egui::DragValue::new(&mut fence.points[i].x)
+                                .speed(0.02)
+                                .max_decimals(2)
+                                .prefix("X "),
+                        );
+                        let rz = ui.add(
+                            egui::DragValue::new(&mut fence.points[i].y)
+                                .speed(0.02)
+                                .max_decimals(2)
+                                .prefix("Z "),
+                        );
+                        continuous_active |=
+                            rx.dragged() || rx.has_focus() || rz.dragged() || rz.has_focus();
+                        if i < seg_count
+                            && ui
+                                .small_button("+")
+                                .on_hover_text("Insert point on next segment")
+                                .clicked()
+                        {
+                            let mut next = fence.clone();
+                            if next.insert_on_segment(i, 0.5).is_some() {
+                                discrete_edit = Some(("Insert fence point", next));
+                            }
+                        }
+                        if ui
+                            .add_enabled(can_delete, egui::Button::new("×").small())
+                            .on_hover_text("Remove point")
+                            .clicked()
+                        {
+                            let mut next = fence.clone();
+                            if next.remove_point(i).is_some() {
+                                discrete_edit = Some(("Delete fence point", next));
+                            }
+                        }
+                    });
+                }
+            });
+    });
 
     // Apply discrete edit immediately with its own undo step.
     if let Some((label, next)) = discrete_edit {

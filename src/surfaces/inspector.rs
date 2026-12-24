@@ -3,7 +3,7 @@ use super::{Shape, egui};
 use egui::{Color32, Stroke, vec2};
 pub(super) fn heading(ui: &mut egui::Ui, text: &str) {
     ui.add_space(8.);
-    ui.label(egui::RichText::new(text).size(12.5).strong());
+    ui.label(egui::RichText::new(text).size(14.0).strong());
     ui.add_space(3.);
 }
 

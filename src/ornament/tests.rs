@@ -2,10 +2,30 @@ use super::*;
 use crate::solid::check::{Report, closed_faults, of_solid};
 use crate::solid::{Solid, newell};
 
+/// The part the others are varied from. A window is the large one that saved
+/// projects have: the library's own is a small one.
+fn usual(kind: OrnamentKind) -> Ornament {
+    let mut part = kind.part();
+    if kind == OrnamentKind::Window {
+        for (key, value) in [
+            ("kind", 0.0),
+            ("width", 6.0),
+            ("height", 8.0),
+            ("lights", 4.0),
+            ("frame", 0.25),
+            ("bar", 0.12),
+            ("depth", 0.3),
+        ] {
+            assert!(part.set(key, value), "{key}");
+        }
+    }
+    part
+}
+
 /// Every setting of a kind at its least, middle and greatest, the others at
 /// their defaults, and a few hundred mixed ones.
 fn cases(kind: OrnamentKind) -> Vec<Ornament> {
-    let base = kind.part();
+    let base = usual(kind);
     let params = kind.params();
     let mut out = vec![base];
     for p in params {
@@ -122,8 +142,12 @@ fn parts_have_the_sizes_they_are_given() {
     let (lo, hi) = bounds(&Ornament::from(vault).build(1));
     // Only the feet of the outer diagonals pass the ends, by half a rib.
     let length = hi.z - lo.z;
-    assert!((15.0..15.0 + vault.rib * 1.5).contains(&length), "{length}");
-    assert!(hi.x >= 3.0 && hi.y > vault.crown);
+    let three = 3.0 * vault.bay;
+    assert!(
+        (three..three + vault.rib * 1.5).contains(&length),
+        "{length}"
+    );
+    assert!(hi.x >= vault.width * 0.5 && hi.y > vault.crown);
 
     for window in [Tracery::rose(9.6, 12), Tracery::lights(3.0, 9.0, 0.9, 4)] {
         let (lo, hi) = bounds(&Ornament::from(window).build(1));
@@ -250,9 +274,13 @@ fn an_edit_in_the_bar_is_one_undo_step() {
         .init_resource::<History>()
         .init_resource::<MassEdit>()
         .insert_resource(EditorTool::Mass)
-        .add_plugins(OrnamentPlugin);
+        .init_resource::<OrnamentEdit>()
+        .add_systems(Update, apply_requests);
     let before = OrnamentKind::Spire.part();
-    let entity = app.world_mut().spawn((ObjectId(1), before.build(1))).id();
+    let entity = app
+        .world_mut()
+        .spawn((ObjectId(1), Transform::IDENTITY, before.build(1)))
+        .id();
     let mut part = before;
     for width in [3.1, 3.4, 4.0] {
         assert!(part.set("width", width));
@@ -334,7 +362,7 @@ fn clocks_are_sound() {
 /// ends, and random mixes, on flat walls and curved ones.
 fn allowed(kind: OrnamentKind) -> Vec<Ornament> {
     let params = kind.params();
-    let defaults = kind.part().numbers();
+    let defaults = usual(kind).numbers();
     let make = |n: &[f32]| Ornament::from_numbers(kind, n);
     let end = |i: usize, top: bool| if top { params[i].max } else { params[i].min };
     let mut out = vec![
@@ -604,7 +632,7 @@ fn assert_sound(parts: &[Ornament]) {
 
 /// A part of a street front with these settings, the rest as they come.
 fn with(kind: OrnamentKind, settings: &[(&str, f32)]) -> Ornament {
-    let mut part = kind.part();
+    let mut part = usual(kind);
     for &(key, value) in settings {
         assert!(part.set(key, value), "{key}");
     }

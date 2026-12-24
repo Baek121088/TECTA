@@ -30,6 +30,14 @@ pub(crate) enum Kind {
     Save,
 }
 
+/// Why the last file window could not be shown.
+static PROBLEM: Mutex<Option<String>> = Mutex::new(None);
+
+/// Takes the reason the last file window did not open, if it did not.
+pub(crate) fn problem() -> Option<String> {
+    PROBLEM.lock().ok()?.take()
+}
+
 /// The answer of a file window, taken once it closes.
 pub(crate) struct Pending(Mutex<Receiver<Vec<PathBuf>>>);
 
@@ -132,6 +140,7 @@ mod native {
     unsafe extern "system" {
         fn GetOpenFileNameW(request: *mut OpenFileName) -> i32;
         fn GetSaveFileNameW(request: *mut OpenFileName) -> i32;
+        fn CommDlgExtendedError() -> u32;
     }
     #[link(name = "user32")]
     unsafe extern "system" {
@@ -238,6 +247,16 @@ mod native {
             }
         };
         if accepted == 0 {
+            // Zero also when the user cancelled, but then with no error.
+            // SAFETY: a plain query about this thread's last window.
+            let code = unsafe { CommDlgExtendedError() };
+            if code != 0
+                && let Ok(mut problem) = PROBLEM.lock()
+            {
+                *problem = Some(format!(
+                    "Windows could not show the file window ({code:#x})"
+                ));
+            }
             return Vec::new();
         }
         chosen(&file)

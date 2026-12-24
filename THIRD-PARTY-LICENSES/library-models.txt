@@ -1,0 +1,95 @@
+Models in assets/library from Poly Haven
+=========================================
+
+These models are published by Poly Haven under CC0 1.0 (public domain):
+https://polyhaven.com/license
+https://creativecommons.org/publicdomain/zero/1.0/
+
+They may be used for any purpose, commercial work included, without
+attribution. Their makers are named here all the same. TECTA's copies are
+single parts of the originals, with smaller pictures; the stone round the
+Castle Double Door was added. Every other model there was made for TECTA.
+
+Exterior Aircon Unit by Monsta3D
+  https://polyhaven.com/a/exterior_aircon_unit
+  In TECTA: Air Conditioner Unit, Rusty Air Conditioner
+
+Garden Hose Wall Mounted 01 by Kuutti Siitonen
+  https://polyhaven.com/a/garden_hose_wall_mounted_01
+  In TECTA: Garden Hose on a Hook
+
+Industrial Caged Sconce by Ulan Cabanilla
+  https://polyhaven.com/a/industrial_caged_sconce
+  In TECTA: Caged Pipe Lamp, Double Caged Pipe Lamp
+
+Industrial Wall Lamp by Kuutti Siitonen
+  https://polyhaven.com/a/industrial_wall_lamp
+  In TECTA: Caged Bulkhead Lamp
+
+Large Castle Door by Tina
+  https://polyhaven.com/a/large_castle_door
+  In TECTA: Castle Double Door
+
+Large Iron Gate by Josh Dean
+  https://polyhaven.com/a/large_iron_gate
+  In TECTA: Wrought Iron Gate
+
+Metal Trash Can by GurJas Studios
+  https://polyhaven.com/a/metal_trash_can
+  In TECTA: Metal Dustbin
+
+Modular Chainlink Fence by James Ray Cock, Amal Kumar
+  https://polyhaven.com/a/modular_chainlink_fence
+  In TECTA: Chain-link Fence
+
+Modular Factory Facade by James Ray Cock
+  https://polyhaven.com/a/modular_factory_facade
+  In TECTA: Factory Double Door, Factory Door with Vent, Factory Roller Door, Wide Factory Window, Factory Window, Narrow Factory Window, Tall Factory Window
+
+Modular Street Seating by Stuart Attenborrow
+  https://polyhaven.com/a/modular_street_seating
+  In TECTA: Street Bench
+
+Outdoor Table Chair Set 01 by James Ray Cock
+  https://polyhaven.com/a/outdoor_table_chair_set_01
+  In TECTA: Terrace Table and Chairs
+
+Planter Box 01 by James Ray Cock
+  https://polyhaven.com/a/planter_box_01
+  In TECTA: Crate Planter
+
+Planter Box 02 by James Ray Cock
+  https://polyhaven.com/a/planter_box_02
+  In TECTA: Long Wooden Planter
+
+Planter Box 03 by James Ray Cock
+  https://polyhaven.com/a/planter_box_03
+  In TECTA: Raised Planter
+
+Rollershutter Door by MP
+  https://polyhaven.com/a/rollershutter_door
+  In TECTA: Roller Shutter for a Door
+
+Rollershutter Window 01 by MP
+  https://polyhaven.com/a/rollershutter_window_01
+  In TECTA: Wide Roller Shutter
+
+Rollershutter Window 02 by MP
+  https://polyhaven.com/a/rollershutter_window_02
+  In TECTA: Roller Shutter
+
+Security Light by Maximilian Schuster
+  https://polyhaven.com/a/security_light
+  In TECTA: Yard Light
+
+Standing Chalkboard 01 by ParzivalCG
+  https://polyhaven.com/a/standing_chalkboard_01
+  In TECTA: Blank Chalkboard Stand
+
+Street Lamp 01 by Josh Dean
+  https://polyhaven.com/a/street_lamp_01
+  In TECTA: Victorian Street Lamp
+
+Street Lamp 02 by Josh Dean
+  https://polyhaven.com/a/street_lamp_02
+  In TECTA: Victorian Bracket Lamp

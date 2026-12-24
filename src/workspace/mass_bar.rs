@@ -1,15 +1,15 @@
-//! The Mass tool's bar over the viewport: the shape and height of new
+//! The Mass tool's options above the tools: the shape and height of new
 //! blocks, what dragging a face does, and a typed amount for the picked
 //! face. The drag's measure follows the cursor.
 
 use bevy::prelude::*;
 use bevy_egui::EguiContexts;
-use bevy_egui::egui::{self, pos2, vec2};
+use bevy_egui::egui::{self, vec2};
 
-use super::chrome::{self, readout_pill, show_glass_area};
+use super::chrome::{self, readout_pill};
+use super::docks;
 use super::icons::Icon;
-use crate::camera::SafeViewport;
-use crate::glass::{GlassKind, GlassSurfaces};
+use crate::glass::GlassSurfaces;
 use crate::look::Capture;
 use crate::mass::{MassDefaults, MassEdit, MassOp, MassShape};
 use crate::walls::EditorTool;
@@ -19,35 +19,22 @@ pub(super) fn mass_bar(
     tool: Res<EditorTool>,
     mut defaults: ResMut<MassDefaults>,
     mut edit: ResMut<MassEdit>,
-    safe: Res<SafeViewport>,
     mut glass: ResMut<GlassSurfaces>,
     capture: Res<Capture>,
 ) -> Result {
     if *tool != EditorTool::Mass || capture.hiding() {
         return Ok(());
     }
-    let Some(viewport) = safe.0 else {
-        return Ok(());
-    };
     let ctx = contexts.ctx_mut()?;
     let mut values = *defaults;
 
     let busy = edit.busy();
     let mut request = None;
-    show_glass_area(
-        ctx,
-        &mut glass,
-        "mass_bar",
-        pos2(viewport.center().x, viewport.top()),
-        egui::Align2::CENTER_TOP,
-        egui::Margin::symmetric(10, 6),
-        GlassKind::Capsule,
-        |ui| {
-            ui.add_enabled_ui(!busy, |ui| {
-                ui.set_max_width((viewport.width() - 24.0).max(220.0));
+    docks::bar(ctx, &mut glass, "mass_bar", |ui| {
+        ui.add_enabled_ui(!busy, |ui| {
                 ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
-                            ui.toggle_value(&mut values.inspect,"Inspect").on_hover_text("Measure without editing (I)");
+                            ui.toggle_value(&mut values.inspect,"Measure").on_hover_text("Measure without editing (I)");
                             chrome::divider(ui);
                             for (shape, icon, name, hint) in [
                                 (
@@ -73,12 +60,6 @@ pub(super) fn mass_bar(
                                     Icon::Spiral,
                                     "Spiral",
                                     "Drag from the centre to the outer edge: a spiral stair rising one storey, for towers",
-                                ),
-                                (
-                                    MassShape::Ornament,
-                                    Icon::Ornament,
-                                    "Ornament",
-                                    "Vaults, windows, buttresses, spires and more: choose one in the bar under the viewport, then drag on the floor",
                                 ),
                             ] {
                                 if chrome::icon_button(ui, icon, Some(name), !values.inspect && values.shape == shape)
@@ -114,7 +95,7 @@ pub(super) fn mass_bar(
                                 (
                                     MassOp::PushPull,
                                     Icon::PushPull,
-                                    "Drag a face along its normal. A free face moves; any other grows a new part, or a recess when pushed in  (1)",
+                                    "Drag a face straight out or in. A free face moves; any other grows a new part, or a recess when pushed in  (1)",
                                 ),
                                 (
                                     MassOp::Extrude,
@@ -124,22 +105,22 @@ pub(super) fn mass_bar(
                                 (
                                     MassOp::Inset,
                                     Icon::Inset,
-                                    "Drag a wall or mass face to inset, or click and enter a width. Ctrl bypasses snapping (3)",
+                                    "Drag on the face of a wall or block to draw a frame inside it, or click and type its width. Ctrl turns snapping off  (3)",
                                 ),
                                 (
                                     MassOp::Taper,
                                     Icon::Taper,
-                                    "Drag toward or away from the face centre to scale it: tapers, hips and spires  (4)",
+                                    "Drag toward or away from the face centre to make it smaller or larger: sloping sides, hips and spires  (4)",
                                 ),
                                 (
                                     MassOp::Bevel,
                                     Icon::Bevel,
-                                    "Point near an edge and drag to chamfer it, or round it with more segments: four corners of a square tower make an octagon  (5)",
+                                    "Point near an edge and drag to cut it flat, or raise the smoothness to round it: four corners of a square tower make an octagon  (5)",
                                 ),
                                 (
                                     MassOp::LoopCut,
                                     Icon::LoopCut,
-                                    "Hover near a wall or mass edge and click to cut. Set the count first for evenly spaced cuts (6 or Ctrl+R)",
+                                    "Hover near a wall or block edge and click to cut. Set the count first for evenly spaced cuts (6 or Ctrl+R)",
                                 ),
                             ] {
                                 if chrome::icon_button(ui, icon, Some(op.label()), !values.inspect && values.op == op)
@@ -179,9 +160,9 @@ pub(super) fn mass_bar(
                             };
                             let edges = values.op.on_edges();
                             ui.add(field).on_hover_text(match values.op {
-                                MassOp::Bevel => "Bevel width, across each face from the edge",
+                                MassOp::Bevel => "Width of the rounding, across each face from the edge",
                                 MassOp::LoopCut => "Cuts at once: one follows the cursor, more share the edge evenly",
-                                _ => "Amount to apply to the picked face",
+                                _ => "Amount to apply to the picked faces",
                             });
                             if values.op == MassOp::Bevel {
                                 ui.add(
@@ -190,7 +171,7 @@ pub(super) fn mass_bar(
                                         .speed(0.05)
                                         .suffix(" seg"),
                                 )
-                                .on_hover_text("Strips across the bevel: 1 is a flat chamfer, more round it");
+                                .on_hover_text("Smoothness: 1 is a flat cut, more makes it rounder");
                             }
                             let ready = match edit.picked {
                                 Some(Target::Wall(face)) => match values.op {
@@ -206,12 +187,12 @@ pub(super) fn mass_bar(
                                 .on_hover_text(if edges {
                                     "Apply to the edge last clicked"
                                 } else {
-                                    "Apply the amount to the picked face"
+                                    "Apply the amount to every picked face"
                                 })
                                 .on_disabled_hover_text(if values.op==MassOp::LoopCut {
-                                    "Click the preview in the viewport to cut"
+                                    "Click the line shown to cut"
                                 } else if edges {
-                                    "Click an edge of a mass first"
+                                    "Click an edge of a block first"
                                 } else {
                                     "Click a face first"
                                 })
@@ -219,10 +200,10 @@ pub(super) fn mass_bar(
                             {
                                 request = Some(values.op);
                             }
+
                         });
                     });
-        },
-    );
+    });
     defaults.set_if_neq(values);
     if request.is_some() {
         edit.request = request;
@@ -250,7 +231,8 @@ use crate::mass::{
 
 fn measure(ui: &mut egui::Ui, label: &str, v: &mut f32, min: f32, max: f32) {
     ui.label(label);
-    ui.add(
+    ui.add_sized(
+        chrome::field(ui),
         egui::DragValue::new(v)
             .speed(0.02)
             .range(min..=max)
@@ -261,7 +243,10 @@ fn measure(ui: &mut egui::Ui, label: &str, v: &mut f32, min: f32, max: f32) {
 }
 fn count(ui: &mut egui::Ui, label: &str, v: &mut usize, min: usize, max: usize) {
     ui.label(label);
-    ui.add(egui::DragValue::new(v).speed(0.1).range(min..=max));
+    ui.add_sized(
+        chrome::field(ui),
+        egui::DragValue::new(v).speed(0.1).range(min..=max),
+    );
     ui.end_row();
 }
 pub(super) fn inspector(
@@ -310,7 +295,7 @@ pub(super) fn inspector(
         };
         ui.horizontal(|ui| {
             ui.strong(format!("Face {}", face.face + 1));
-            if ui.small_button("Frame mass").clicked() {
+            if ui.small_button("Zoom to it").clicked() {
                 desk.action = Some(Action::Frame);
             }
         });
@@ -327,30 +312,29 @@ pub(super) fn inspector(
         ));
         if loaded.is_some() {
             ui.weak(
-                "Direct face edits convert this design to a free mass. Undo restores the controls.",
+                "Direct face edits convert this design to a free shape. Undo restores the controls.",
             );
         }
         if m.ornament.is_some() {
             ui.weak(
-                "An ornament: change it in the bar under the viewport. Direct face edits convert it to a free mass. Undo restores the controls.",
+                "An ornament: change it in its panel. Direct face edits convert it to a free shape. Undo restores the controls.",
             );
         }
         if m.stair.is_some() {
             ui.weak(
-                "A stair: change it in the bar under the viewport. Direct face edits convert this stair to a free mass. Undo restores the controls.",
+                "A stair: change it in the row above the tools. Direct face edits convert this stair to a free shape. Undo restores the controls.",
             );
         }
     } else if matches!(edit.picked, Some(Target::Wall(_))) {
         ui.label("Wall face");
         if matches!(edit.picked, Some(Target::Wall(f)) if f.panel.is_some()) {
-            ui.weak(
-                "Inset (3) or Loop cut (Ctrl+R) to create panels. Push/Pull (1) edits a panel.",
-            );
+            ui.weak("Inner frame (3) or Cut across (Ctrl+R) makes panels. Push (1) edits a panel.");
         } else {
-            ui.weak("Inset and Loop cut need a straight wall without openings, bevels or partial joints.");
+            ui.weak("Inner frame and Cut across need a wall without openings, rounded edges or partial joints.");
         }
     } else {
-        ui.label("Drag on the floor to draw a block, prism, stair or ornament. Click a face to inspect it.");
+        ui.add_space(12.0);
+        ui.label("Drag on the floor to draw a block, prism or stair. Click a face to measure it.");
     }
     if !desk.note.is_empty() {
         ui.strong(&desk.note);
@@ -380,7 +364,7 @@ pub(super) fn inspector(
                         if ui.button("Divide").clicked() {
                             desk.action = Some(Action::Divide);
                         }
-                        if ui.button("Recess array").clicked() {
+                        if ui.button("Repeat recess").clicked() {
                             desk.action = Some(Action::Panels);
                         }
                     });
@@ -398,8 +382,8 @@ pub(super) fn inspector(
                 desk.action = Some(Action::Update);
             }
             if ui
-                .button("Create + frame")
-                .on_hover_text("Place a new mass at X, Z on the active level")
+                .button("Create and show")
+                .on_hover_text("Place a new block at X, Z on the current floor")
                 .clicked()
             {
                 desk.action = Some(Action::Create);
@@ -410,8 +394,8 @@ pub(super) fn inspector(
             .num_columns(2)
             .min_col_width(108.)
             .show(ui, |ui| {
-                measure(ui, "New origin X", &mut desk.origin.x, -1000., 1000.);
-                measure(ui, "New origin Z", &mut desk.origin.y, -1000., 1000.);
+                measure(ui, "Place at X", &mut desk.origin.x, -1000., 1000.);
+                measure(ui, "Place at Z", &mut desk.origin.y, -1000., 1000.);
                 measure(ui, "Width", &mut h.width, 4.5, 40.);
                 measure(ui, "Depth", &mut h.depth, 4., 30.);
                 count(ui, "Storeys", &mut h.floors, 1, 8);
@@ -427,7 +411,7 @@ pub(super) fn inspector(
                 ));
                 ui.end_row();
                 let mut bay = h.bay > 0.;
-                if ui.checkbox(&mut bay, "Bay window").changed() {
+                if crate::workspace::chrome::checkbox(ui, &mut bay, "Bay window").changed() {
                     h.bay = if bay { 0.86 } else { 0. };
                 }
                 if bay {
@@ -447,11 +431,11 @@ pub(super) fn inspector(
                 count(ui, "Steps", &mut h.steps, 0, 10);
             });
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut h.trim, "Cornice & trim");
-            ui.checkbox(&mut h.rail, "Railings");
-            ui.checkbox(&mut h.fence, "Front fence");
-            ui.checkbox(&mut h.chimneys, "Chimneys");
-            ui.checkbox(&mut h.mirror, "Mirror");
+            crate::workspace::chrome::checkbox(ui, &mut h.trim, "Cornice & trim");
+            crate::workspace::chrome::checkbox(ui, &mut h.rail, "Railings");
+            crate::workspace::chrome::checkbox(ui, &mut h.fence, "Front fence");
+            crate::workspace::chrome::checkbox(ui, &mut h.chimneys, "Chimneys");
+            crate::workspace::chrome::checkbox(ui, &mut h.mirror, "Mirror");
         });
     });
 }

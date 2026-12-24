@@ -214,31 +214,27 @@ fn choices<T: Copy + PartialEq>(
 pub(super) fn look_panel(
     ui: &mut egui::Ui,
     look: &mut Look,
+    display: &mut crate::rendering::DisplaySettings,
     capture: &mut Capture,
     perspective: bool,
 ) {
     let mut l = *look;
+    let on = l.shown(Some(display));
     ui.horizontal(|ui| {
-        let label = if l.enabled {
-            "Cinematic on"
-        } else {
-            "Cinematic off"
-        };
-        if chrome::icon_button(ui, Icon::Film, Some(label), l.enabled)
-            .on_hover_text("Physical sky, sun and lens effects in the perspective view")
+        let label = if on { "Cinematic on" } else { "Cinematic off" };
+        if chrome::icon_button(ui, Icon::Film, Some(label), on)
+            .on_hover_text("Real sky, sun and lens effects in the 3D view")
             .clicked()
         {
-            l.enabled = !l.enabled;
+            l.show(!on, display);
         }
     });
-    if l.enabled && !perspective {
+    if on && !perspective {
         ui.label(
-            RichText::new(
-                "Orthographic views render in draft. Switch to Perspective to see the look.",
-            )
-            .color(MUTED),
+            RichText::new("Flat views are drafts. Switch to the 3D view to see the look.")
+                .color(MUTED),
         );
-    } else if !l.enabled {
+    } else if !on {
         ui.label(RichText::new("Settings apply when Cinematic is on.").color(MUTED));
     }
     ui.add_space(4.0);
@@ -250,7 +246,7 @@ pub(super) fn look_panel(
         .collect();
     if let Some(p) = choices(ui, None, &presets, 3) {
         l.apply_preset(p);
-        l.enabled = true;
+        l.show(true, display);
     }
     ui.add_space(3.0);
     properties("look_light")
@@ -266,7 +262,7 @@ pub(super) fn look_panel(
             ui.add(slider(&mut l.sun, 0.0..=1.5, Scale::Number));
             ui.end_row();
             ui.label("Sun disk");
-            ui.checkbox(&mut l.sun_disk, "");
+            crate::workspace::chrome::checkbox(ui, &mut l.sun_disk, "");
             ui.end_row();
         });
 
@@ -278,7 +274,7 @@ pub(super) fn look_panel(
             ui.add(slider(&mut l.exposure, 6.0..=17.0, Scale::Exposure))
                 .on_hover_text("EV100. Higher is darker: 15 for sun, 12 overcast, 7 indoors");
             ui.end_row();
-            ui.label("Tonemapper");
+            ui.label("Colour style");
             egui::ComboBox::from_id_salt("look_tone")
                 .selected_text(l.tone.label())
                 .show_ui(ui, |ui| {
@@ -287,7 +283,7 @@ pub(super) fn look_panel(
                     }
                 });
             ui.end_row();
-            ui.label("Focal length");
+            ui.label("Lens zoom");
             ui.add(slider(
                 &mut l.focal_length,
                 12.0..=200.0,
@@ -295,13 +291,13 @@ pub(super) fn look_panel(
             ))
             .on_hover_text("Full-frame equivalent");
             ui.end_row();
-            ui.label("Depth of field");
-            ui.checkbox(&mut l.depth_of_field, "");
+            ui.label("Background blur");
+            crate::workspace::chrome::checkbox(ui, &mut l.depth_of_field, "");
             ui.end_row();
         });
     ui.add_enabled_ui(l.depth_of_field, |ui| {
         properties("look_dof").min_col_width(106.0).show(ui, |ui| {
-            ui.label("Aperture");
+            ui.label("Lens opening");
             ui.add(slider(&mut l.f_stop, 0.95..=22.0, Scale::Aperture));
             ui.end_row();
             ui.label("Focus");
@@ -329,8 +325,8 @@ pub(super) fn look_panel(
         ui.add(slider(&mut l.haze, 0.0..=1.0, Scale::Number));
         ui.end_row();
         ui.label("Light shafts");
-        ui.checkbox(&mut l.light_shafts, "")
-            .on_hover_text("Volumetric light through openings; costly");
+        crate::workspace::chrome::checkbox(ui, &mut l.light_shafts, "")
+            .on_hover_text("Beams of light through openings; slow");
         ui.end_row();
         if l.light_shafts {
             ui.label("Density");
@@ -343,25 +339,25 @@ pub(super) fn look_panel(
     properties("look_effects")
         .min_col_width(106.0)
         .show(ui, |ui| {
-            ui.label("Bloom");
+            ui.label("Glow around lights");
             ui.add(slider(&mut l.bloom, 0.0..=0.5, Scale::Number));
             ui.end_row();
-            ui.label("Ambient occlusion");
-            ui.checkbox(&mut l.ambient_occlusion, "");
+            ui.label("Corner shading");
+            crate::workspace::chrome::checkbox(ui, &mut l.ambient_occlusion, "");
             ui.end_row();
-            ui.label("Contact shadows");
-            ui.checkbox(&mut l.contact_shadows, "");
+            ui.label("Fine shadows");
+            crate::workspace::chrome::checkbox(ui, &mut l.contact_shadows, "");
             ui.end_row();
-            ui.label("Vignette");
+            ui.label("Dark corners");
             ui.add(slider(&mut l.vignette, 0.0..=1.0, Scale::Number));
             ui.end_row();
             ui.label("Fringing");
             ui.add(slider(&mut l.aberration, 0.0..=0.05, Scale::Fine))
-                .on_hover_text("Chromatic aberration");
+                .on_hover_text("Colour fringes");
             ui.end_row();
         });
 
-    section(ui, "Grade");
+    section(ui, "Colours");
     properties("look_grade")
         .min_col_width(106.0)
         .show(ui, |ui| {
@@ -385,7 +381,7 @@ pub(super) fn look_panel(
     if let Some(a) = choices(ui, Some(l.aspect), &aspects, 3) {
         l.aspect = a;
     }
-    ui.checkbox(&mut l.thirds, "Rule of thirds");
+    crate::workspace::chrome::checkbox(ui, &mut l.thirds, "Rule of thirds");
     *look = l;
 }
 
@@ -394,7 +390,7 @@ pub(super) fn output_panel(ui: &mut egui::Ui, capture: &mut Capture, export: &mu
     section(ui, "Capture");
     chrome::card(ui, |ui| {
         ui.label(
-            RichText::new("Saves the viewport without editor helpers, cropped to the frame guide, as PNG in captures/.")
+            RichText::new("Saves the view as a PNG in captures/, without grid or handles, cropped to the frame guide.")
                 .color(MUTED),
         );
         ui.add_space(6.0);
@@ -421,11 +417,11 @@ pub(super) fn output_panel(ui: &mut egui::Ui, capture: &mut Capture, export: &mu
     chrome::card(ui, |ui| {
         ui.label(
             RichText::new(match export.format {
-                ExportFormat::Glb => "One binary file: object hierarchy, PBR materials with textures, cameras and lights, in metres, Y up. Opens in Unreal, Unity, Godot and Blender.",
-                ExportFormat::Gltf => "glTF JSON with its .bin and PNG textures next to it: object hierarchy, PBR materials, cameras and lights, in metres, Y up.",
+                ExportFormat::Glb => "One binary file: objects, materials with their pictures, cameras and lights. Opens in Unreal, Unity, Godot and Blender.",
+                ExportFormat::Gltf => "A .gltf file with its data and PNG pictures next to it: objects, materials, cameras and lights.",
                 ExportFormat::Obj => "OBJ with MTL materials and texture PNGs, in metres, Y up. Objects stay separate or merge into one.",
                 ExportFormat::Usd => "USD text (.usda) with UsdPreviewSurface materials, texture PNGs, cameras and lights, in metres, Y up. Opens in Omniverse, Houdini, Maya and Blender.",
-                ExportFormat::Fbx => "Binary FBX 7.4: object hierarchy, Phong materials with texture PNGs, cameras and lights, in metres, Y up. Opens in Maya, 3ds Max, Unreal, Unity and Blender.",
+                ExportFormat::Fbx => "One FBX file with PNG pictures: objects, simple materials, cameras and lights. Opens in Maya, 3ds Max, Unreal, Unity and Blender.",
             })
             .color(MUTED),
         );
@@ -450,6 +446,7 @@ pub(super) fn output_panel(ui: &mut egui::Ui, capture: &mut Capture, export: &mu
         ui.add_space(4.0);
         ui.add(
             egui::TextEdit::singleline(&mut export.path)
+                .margin(egui::Margin::symmetric(8, 5))
                 .desired_width(ui.available_width())
                 .hint_text(match export.format {
                     ExportFormat::Glb => "exports/scene.glb",
@@ -460,14 +457,14 @@ pub(super) fn output_panel(ui: &mut egui::Ui, capture: &mut Capture, export: &mu
                 }),
         );
         ui.add_space(4.0);
-        ui.checkbox(&mut export.selected_only, "Selected objects only");
-        ui.checkbox(&mut export.include_ground, "Include ground plane");
+        crate::workspace::chrome::checkbox(ui, &mut export.selected_only, "Selected objects only");
+        crate::workspace::chrome::checkbox(ui, &mut export.include_ground, "Include ground plane");
         if export.format == ExportFormat::Obj {
-            ui.checkbox(&mut export.merged, "Merge into one object");
+            crate::workspace::chrome::checkbox(ui, &mut export.merged, "Merge into one object");
         } else {
             ui.add_enabled(
                 !export.selected_only,
-                egui::Checkbox::new(
+                crate::workspace::chrome::Check::new(
                     &mut export.include_cameras_lights,
                     "Include cameras and lights",
                 ),
@@ -505,22 +502,24 @@ fn validation_section(ui: &mut egui::Ui, export: &mut Export) {
             RichText::new("Applied to the exported copy only; the scene is not changed.")
                 .color(MUTED),
         );
-        ui.checkbox(&mut export.optimize.weld, "Weld duplicate vertices");
-        ui.checkbox(
+        crate::workspace::chrome::checkbox(ui, &mut export.optimize.weld, "Join doubled points");
+        crate::workspace::chrome::checkbox(
+            ui,
             &mut export.optimize.drop_degenerate,
-            "Drop degenerate triangles",
+            "Drop empty triangles",
         );
-        ui.checkbox(
+        crate::workspace::chrome::checkbox(
+            ui,
             &mut export.optimize.merge_by_material,
-            "Merge meshes sharing a material (instances stay)",
+            "Merge parts that share a material (copies stay)",
         );
     });
     ui.add_space(6.0);
-    section(ui, "Validation");
+    section(ui, "Problems");
     chrome::card(ui, |ui| {
         if ui
             .add(
-                egui::Button::new(RichText::new("Validate scene").color(ON_ACCENT))
+                egui::Button::new(RichText::new("Check for problems").color(ON_ACCENT))
                     .fill(ACCENT_FILL)
                     .stroke(Stroke::new(1.0, ACCENT_RIM))
                     .min_size(vec2(ui.available_width(), 28.0)),
@@ -619,13 +618,13 @@ fn moulding_rows(
     chair: bool,
 ) -> bool {
     let mut busy = false;
-    ui.checkbox(&mut m.enabled, name);
+    crate::workspace::chrome::checkbox(ui, &mut m.enabled, name);
     if !m.enabled {
         return false;
     }
     ui.indent(id, |ui| {
         properties("moulding").show(ui, |ui| {
-            ui.label("Profile");
+            ui.label("Edge shape");
             egui::ComboBox::from_id_salt((id, "profile"))
                 .selected_text(m.profile.label())
                 .show_ui(ui, |ui| {
@@ -640,7 +639,7 @@ fn moulding_rows(
             ] {
                 ui.label(label);
                 let r = ui.add_sized(
-                    chrome::FIELD,
+                    chrome::field(ui),
                     super::metres(value, *range.start()).range(range),
                 );
                 busy |= r.dragged() || r.has_focus();
@@ -649,7 +648,7 @@ fn moulding_rows(
             if chair {
                 ui.label("At");
                 let r = ui
-                    .add_sized(chrome::FIELD, super::metres(&mut m.at, 0.1))
+                    .add_sized(chrome::field(ui), super::metres(&mut m.at, 0.1))
                     .on_hover_text("Centre height above the wall's base");
                 busy |= r.dragged() || r.has_focus();
                 ui.end_row();
@@ -786,7 +785,7 @@ pub(super) fn detail_section(
         );
     }
 
-    ui.checkbox(&mut face.piers.enabled, "Pilasters and buttresses")
+    crate::workspace::chrome::checkbox(ui, &mut face.piers.enabled, "Pilasters and buttresses")
         .on_hover_text("Upright strips at bay spacing along the face, kept clear of openings");
     if face.piers.enabled {
         ui.indent("piers", |ui| {
@@ -815,17 +814,20 @@ pub(super) fn detail_section(
                     ("Depth", &mut p.depth, 0.01, 3.0),
                 ] {
                     ui.label(label);
-                    let r = ui.add_sized(chrome::FIELD, super::metres(value, min).range(min..=max));
+                    let r = ui.add_sized(
+                        chrome::field(ui),
+                        super::metres(value, min).range(min..=max),
+                    );
                     busy |= r.dragged() || r.has_focus();
                     ui.end_row();
                 }
                 ui.label("At the ends");
-                ui.checkbox(&mut p.ends, "");
+                crate::workspace::chrome::checkbox(ui, &mut p.ends, "");
                 ui.end_row();
             });
         });
     }
-    ui.checkbox(&mut face.frieze.enabled, "Arched corbel band")
+    crate::workspace::chrome::checkbox(ui, &mut face.frieze.enabled, "Arched corbel band")
         .on_hover_text("Small round arches on corbels under the top of the face, under a fillet");
     if face.frieze.enabled {
         ui.indent("frieze", |ui| {
@@ -836,7 +838,10 @@ pub(super) fn detail_section(
                     ("Depth", &mut f.depth, 0.01, 0.4),
                 ] {
                     ui.label(label);
-                    let r = ui.add_sized(chrome::FIELD, super::metres(value, min).range(min..=max));
+                    let r = ui.add_sized(
+                        chrome::field(ui),
+                        super::metres(value, min).range(min..=max),
+                    );
                     busy |= r.dragged() || r.has_focus();
                     ui.end_row();
                 }
@@ -844,7 +849,7 @@ pub(super) fn detail_section(
         });
     }
 
-    ui.checkbox(&mut face.panels.enabled, "Panelling")
+    crate::workspace::chrome::checkbox(ui, &mut face.panels.enabled, "Panelling")
         .on_hover_text("Frame panels between the baseboard and the chair rail");
     if face.panels.enabled {
         ui.indent("panels", |ui| {
@@ -857,12 +862,15 @@ pub(super) fn detail_section(
                     ("Relief", &mut p.relief, 0.002, 0.08),
                 ] {
                     ui.label(label);
-                    let r = ui.add_sized(chrome::FIELD, super::metres(value, min).range(min..=max));
+                    let r = ui.add_sized(
+                        chrome::field(ui),
+                        super::metres(value, min).range(min..=max),
+                    );
                     busy |= r.dragged() || r.has_focus();
                     ui.end_row();
                 }
                 ui.label("Raised field");
-                ui.checkbox(&mut p.raised, "");
+                crate::workspace::chrome::checkbox(ui, &mut p.raised, "");
                 ui.end_row();
             });
         });
@@ -918,7 +926,10 @@ pub(super) fn detail_section(
                 rows.push(("Relief", &mut c.relief, 0.001, 0.1));
                 for (label, value, min, max) in rows {
                     ui.label(label);
-                    let r = ui.add_sized(chrome::FIELD, super::metres(value, min).range(min..=max));
+                    let r = ui.add_sized(
+                        chrome::field(ui),
+                        super::metres(value, min).range(min..=max),
+                    );
                     busy |= r.dragged() || r.has_focus();
                     ui.end_row();
                 }
@@ -928,7 +939,7 @@ pub(super) fn detail_section(
                 ui.end_row();
                 ui.label("Seed");
                 let r = ui.add_sized(
-                    chrome::FIELD,
+                    chrome::field(ui),
                     egui::DragValue::new(&mut c.seed).range(0..=9999),
                 );
                 busy |= r.dragged() || r.has_focus();
@@ -942,7 +953,7 @@ pub(super) fn detail_section(
 
     ui.add_space(4.0);
     let mut coping = wall.detail.coping;
-    ui.checkbox(&mut coping.enabled, "Coping")
+    crate::workspace::chrome::checkbox(ui, &mut coping.enabled, "Coping")
         .on_hover_text("A cap over the top of the wall");
     if coping.enabled {
         ui.indent("coping", |ui| {
@@ -952,12 +963,15 @@ pub(super) fn detail_section(
                     ("Height", &mut coping.height, 0.01, 0.5),
                 ] {
                     ui.label(label);
-                    let r = ui.add_sized(chrome::FIELD, super::metres(value, min).range(min..=max));
+                    let r = ui.add_sized(
+                        chrome::field(ui),
+                        super::metres(value, min).range(min..=max),
+                    );
                     busy |= r.dragged() || r.has_focus();
                     ui.end_row();
                 }
                 ui.label("Weathered");
-                ui.checkbox(&mut coping.weathered, "");
+                crate::workspace::chrome::checkbox(ui, &mut coping.weathered, "");
                 ui.end_row();
             });
         });

@@ -31,9 +31,7 @@ impl Mass {
             level,
             vertices,
             faces,
-            design: None,
-            stair: None,
-            ornament: None,
+            ..default()
         }
     }
 
@@ -125,7 +123,7 @@ impl Mass {
     }
 
     /// Each directed edge and the face that owns it.
-    pub(super) fn edges(&self) -> HashMap<(u32, u32), usize> {
+    pub(crate) fn edges(&self) -> HashMap<(u32, u32), usize> {
         let mut edges = HashMap::new();
         for (f, loop_) in self.faces.iter().enumerate() {
             for (i, &a) in loop_.iter().enumerate() {
@@ -224,7 +222,7 @@ impl Mass {
     }
 
     /// `distance`, or less inward, so the face stays inside the solid.
-    fn inward_limit(&self, face: usize, distance: f32) -> f32 {
+    pub(super) fn inward_limit(&self, face: usize, distance: f32) -> f32 {
         if distance >= 0.0 {
             return distance;
         }

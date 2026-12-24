@@ -45,18 +45,18 @@ part! {
     /// The window stands in the plane z = 0 on the middle of its sill (the
     /// lowest point of a rose), as deep on one side as on the other.
     Tracery {
-        kind: TraceryKind = TraceryKind::Rose, Kind::Choice(&["Rose", "Lights"]), 0.0..=1.0, "", "A round rose or a window of upright lights";
-        width: f32 = 6.0, Kind::Metres, 0.3..=30.0, "W", "Width, or the diameter of a rose";
-        height: f32 = 8.0, Kind::Metres, 0.4..=60.0, "H", "Height of a window of lights, from sill to point";
+        kind: TraceryKind = TraceryKind::Lights, Kind::Choice(&["Rose", "Lights"]), 0.0..=1.0, "", "A round rose or a window of upright lights";
+        width: f32 = 1.6, Kind::Metres, 0.3..=30.0, "W", "Width, or the diameter of a rose";
+        height: f32 = 2.8, Kind::Metres, 0.4..=60.0, "H", "Height of a window of lights, from sill to point";
         head: f32 = 0.9, Kind::Ratio, 0.5..=1.5, "Head", "Height of the arched head over the width: 0.5 is round, more is sharper";
-        lights: u32 = 4, Kind::Count, 1..=8, "Lights", "Upright lights side by side; an even number is grouped in pairs";
+        lights: u32 = 2, Kind::Count, 1..=8, "Lights", "Upright lights side by side; an even number is grouped in pairs";
         petals: u32 = 12, Kind::Count, 3..=24, "Petals", "Petals round the hub of a rose";
         rings: u32 = 2, Kind::Count, 1..=3, "Rings", "Rings of petals; the outer ones have twice as many";
         hub: f32 = 0.18, Kind::Ratio, 0.05..=0.5, "Hub", "Size of the hub in the middle of a rose, against its radius";
         foils: u32 = 4, Kind::Count, 0..=8, "Foils", "Leaves in every small circle: 3 a trefoil, 4 a quatrefoil; below 3 none";
-        frame: f32 = 0.25, Kind::Metres, 0.03..=2.0, "Frame", "Width of the surround";
-        bar: f32 = 0.12, Kind::Metres, 0.02..=1.0, "Bar", "Width of the bars";
-        depth: f32 = 0.3, Kind::Metres, 0.1..=3.0, "Depth", "Depth of the stone, front to back";
+        frame: f32 = 0.12, Kind::Metres, 0.03..=2.0, "Frame", "Width of the surround";
+        bar: f32 = 0.06, Kind::Metres, 0.02..=1.0, "Bar", "Width of the bars";
+        depth: f32 = 0.22, Kind::Metres, 0.1..=3.0, "Depth", "Depth of the stone, front to back";
         glass: bool = true, Kind::Switch, 0.0..=1.0, "Glass", "Panes of glass; assign their material as Secondary";
         colour: u32 = 1, Kind::Choice(&["Plain", "Blue and red", "Gold and green"]), 0.0..=2.0, "", "Colours of the panes, over their material";
         detail: u32 = 8, Kind::Count, 2..=16, "Detail", "How finely curves are cut";
@@ -380,6 +380,9 @@ impl Tracery {
             height,
             head,
             lights,
+            frame: 0.25,
+            bar: 0.12,
+            depth: 0.3,
             ..default()
         }
     }
@@ -390,6 +393,9 @@ impl Tracery {
             kind: TraceryKind::Rose,
             width: diameter,
             petals,
+            frame: 0.25,
+            bar: 0.12,
+            depth: 0.3,
             ..default()
         }
     }

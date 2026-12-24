@@ -358,7 +358,7 @@ enum Channel {
 
 /// Encodes one channel (as greyscale) or all channels of an image as PNG.
 fn encode_png(image: &Image, channel: Channel) -> Result<Vec<u8>, String> {
-    let mut source = image.clone();
+    let mut source = crate::textures::largest(image).into_owned();
     // Linear and sRGB 8-bit RGBA share their bytes; PNG stores them as-is.
     if source.texture_descriptor.format == TextureFormat::Rgba8Unorm {
         source.texture_descriptor.format = TextureFormat::Rgba8UnormSrgb;
@@ -450,6 +450,10 @@ pub(crate) fn run_export(
     objects: Query<ExportObject>,
     lights: Query<ExportLight>,
     cameras: Query<ExportCamera, With<Camera3d>>,
+    (masses, arrays): (
+        Query<&crate::mass::Mass>,
+        Query<&crate::modules::SmartArray>,
+    ),
 ) {
     if !std::mem::take(&mut export.requested) {
         return;
@@ -465,6 +469,11 @@ pub(crate) fn run_export(
         }
         None
     };
+    let replaced = crate::copies::replaced(
+        masses
+            .iter()
+            .chain(arrays.iter().flat_map(crate::copies::repeated)),
+    );
     let mut scene = ExportScene::default();
     let mut mesh_index: HashMap<AssetId<Mesh>, usize> = HashMap::new();
     let mut material_index: HashMap<Option<AssetId<StandardMaterial>>, usize> = HashMap::new();
@@ -477,6 +486,10 @@ pub(crate) fn run_export(
         let Ok((id, object_name, selected, ground, object_transform)) = objects.get(object) else {
             continue;
         };
+        // Its editable copy goes in its place.
+        if replaced.contains(id) {
+            continue;
+        }
         // The model, not the view: hidden storeys and filters still export.
         if ground && !export.include_ground {
             continue;

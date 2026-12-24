@@ -87,6 +87,10 @@ fn spawn_cameras(mut commands: Commands, mut egui_settings: ResMut<EguiGlobalSet
         Name::new("UI Camera"),
         PrimaryEguiContext,
         Camera2d,
+        // A texture of its own. Multisampled, it would share the one of the
+        // draft view, and lay the last picture drawn there, such as a camera
+        // inset and its empty surroundings, over the whole window again.
+        Msaa::Off,
         RenderLayers::none(),
         Camera {
             order: 10,

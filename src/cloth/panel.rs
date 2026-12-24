@@ -155,11 +155,11 @@ impl Panel<'_, '_> {
                 action = Some(("Reset cloth", State::Live(Snapshot::new(s))));
             }
             if ui
-                .button("Bake mesh")
+                .button("Freeze shape")
                 .on_hover_text("Freeze this shape. Undo to edit the cloth again.")
                 .clicked()
             {
-                action = Some(("Bake cloth", State::Baked(mesh.0.clone())));
+                action = Some(("Freeze cloth", State::Baked(mesh.0.clone())));
             }
         });
         ui.weak(if cloth.running {
@@ -249,7 +249,7 @@ fn fields(ui: &mut egui::Ui, s: &mut Settings) {
         });
         ui.end_row();
         for (label, value, range) in [
-            ("Mass (kg/m²)", &mut s.mass, 0.02..=5.),
+            ("Weight (kg/m²)", &mut s.mass, 0.02..=5.),
             ("Gravity (m/s²)", &mut s.gravity, 0.0..=30.),
             ("Damping (/s)", &mut s.damping, 0.0..=20.),
             ("Stretch", &mut s.stretch, 0.05..=1.),

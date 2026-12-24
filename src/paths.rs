@@ -86,7 +86,8 @@ impl Plugin for PathsPlugin {
                     rebuild_paths.before(VisibilitySystems::CalculateBounds),
                     draw_fence_gizmos
                         .after(TransformSystems::Propagate)
-                        .after(CameraUpdateSystems),
+                        .after(CameraUpdateSystems)
+                        .before(crate::ghost::GhostStage),
                 ),
             );
     }
@@ -1348,6 +1349,7 @@ fn draw_fence_gizmos(
     capture: Res<Capture>,
     camera: Single<(&Camera, &GlobalTransform), With<ViewportCamera>>,
     fences: Query<(Entity, &FencePath, Has<Selected>)>,
+    mut ghosts: ResMut<crate::ghost::Ghosts>,
 ) {
     if capture.hiding() {
         return;
@@ -1406,6 +1408,18 @@ fn draw_fence_gizmos(
                 assets: PathAssets::default(),
             };
             let layout = PathLayout::compute(&preview_fence);
+            let meets = draw.close_hover
+                || draw
+                    .hover
+                    .is_some_and(|(_, k)| matches!(k, SnapKind::Endpoint | SnapKind::Line));
+            let fit = if meets {
+                crate::ghost::Fit::Snapped
+            } else {
+                crate::ghost::Fit::Ready
+            };
+            ghosts.show_made("fence", fit, &preview_fence, default(), || {
+                build_mesh(procedural_mesh(&preview_fence, &layout, |_| false))
+            });
             for seg in &layout.segments {
                 gizmos.line(plan_to_world(seg.a, y), plan_to_world(seg.b, y), line_color);
             }

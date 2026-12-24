@@ -1033,11 +1033,13 @@ fn node_cap(
 }
 
 /// Triangle mesh data in world space.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct MeshData {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
+    /// A linear colour over the material for each point, or none at all.
+    pub colors: Vec<[f32; 4]>,
     pub indices: Vec<u32>,
 }
 

@@ -1,9 +1,13 @@
 //! Local catalog. One asynchronous import per entry, shared mesh and
 //! material handles for every placement. Metadata contains no geometry.
 mod api;
+pub(crate) mod bundled;
 pub(crate) mod import;
+use crate::ornament::OrnamentKind;
+use crate::ornament::joinery::{self, Design};
 use crate::{
     camera::{ViewportCamera, ViewportRegion},
+    ghost::{Fit, Ghosts, Piece},
     history::{self, Change, History, ObjectSnapshot, Transaction},
     levels::Levels,
     placement::{self, Placement, PlacementPreview, PlacementSettings},
@@ -12,8 +16,8 @@ use crate::{
     snapping::{self, Snapping},
     walls::{
         Face, Wall, build_mesh,
-        fixtures::{FixtureKind, OpeningMeta, WallFixture},
-        openings::OpeningFrame,
+        fixtures::{self, FixtureKind, OpeningMeta, WallFixture},
+        openings::{Hole, HolePreview, OpeningFrame, SillLock},
     },
 };
 pub(crate) use api::{AssetChange, AssetInfo, AssetState};
@@ -59,24 +63,55 @@ pub struct Instance {
 struct Meta {
     path: PathBuf,
     category: String,
+    /// The time it belongs to, of [`ERAS`]; empty when unknown.
+    era: String,
     tags: String,
     scale: f32,
     z_up: bool,
     scale_override: bool,
     z_up_override: bool,
     opening: Option<OpeningMeta>,
+    /// Its name, where that is not the file's.
+    label: Option<String>,
+    /// Comes with TECTA, and is not in the user's catalog.
+    bundled: bool,
+    /// Where it goes unless the user says otherwise.
+    mount: placement::PlacementMode,
+    credit: String,
 }
 impl Meta {
     fn new(path: PathBuf) -> Self {
         Self {
             path,
             category: "General".into(),
+            era: String::new(),
             tags: String::new(),
             scale: 1.,
             z_up: false,
             scale_override: false,
             z_up_override: false,
             opening: None,
+            label: None,
+            bundled: false,
+            mount: default(),
+            credit: String::new(),
+        }
+    }
+    /// How it is put down: as set in Placement, or else its own way.
+    /// Doors and windows TECTA comes with are drawn from the outer face of a
+    /// wall, however thick it is; openings are measured from its middle.
+    fn flush(&self, mut opening: OpeningMeta, thickness: f32) -> OpeningMeta {
+        if self.bundled {
+            opening.anchor.z += thickness * 0.5;
+        }
+        opening
+    }
+
+    fn mode(&self, settings: &PlacementSettings) -> placement::PlacementMode {
+        if settings.mode == default() {
+            self.mount
+        } else {
+            settings.mode
         }
     }
     fn apply_detected(&mut self, unit_scale: Option<f32>, z_up: Option<bool>) -> bool {
@@ -100,6 +135,9 @@ impl Meta {
         changed
     }
     fn name(&self) -> String {
+        if let Some(label) = &self.label {
+            return label.clone();
+        }
         self.path
             .file_stem()
             .unwrap_or_default()
@@ -107,7 +145,14 @@ impl Meta {
             .into_owned()
     }
     fn matches(&self, query: &str) -> bool {
-        let text = format!("{} {} {}", self.name(), self.category, self.tags).to_lowercase();
+        let text = format!(
+            "{} {} {} {}",
+            self.name(),
+            self.category,
+            self.era,
+            self.tags
+        )
+        .to_lowercase();
         query
             .to_lowercase()
             .split_whitespace()
@@ -158,10 +203,15 @@ impl Meta {
             scale,
             z_up,
             category,
+            era: String::new(),
             tags,
             scale_override,
             z_up_override,
             opening,
+            label: None,
+            bundled: false,
+            mount: default(),
+            credit: String::new(),
         })
     }
     fn transform(&self, translation: Vec3) -> Transform {
@@ -462,12 +512,130 @@ enum Status {
 struct Entry {
     meta: Meta,
     status: Status,
+    /// The picture that comes with it, read when it is first seen.
+    picture: Option<Thumbnail>,
 }
+impl Entry {
+    fn new(meta: Meta) -> Self {
+        Self {
+            meta,
+            status: Status::Waiting,
+            picture: None,
+        }
+    }
+
+    /// The picture that comes with it, shown until the model is read.
+    fn picture(&mut self) -> Option<&mut Thumbnail> {
+        if !self.meta.bundled {
+            return None;
+        }
+        Some(self.picture.get_or_insert_with(|| {
+            let bytes = fs::read(self.meta.path.with_extension("png")).unwrap_or_default();
+            let image = Image::from_buffer(
+                &bytes,
+                bevy::image::ImageType::Extension("png"),
+                bevy::image::CompressedImageFormats::NONE,
+                true,
+                default(),
+                default(),
+            );
+            let picture = image.ok().and_then(|image| {
+                let size = [image.width() as usize, image.height() as usize];
+                let data = image.data.filter(|d| d.len() == size[0] * size[1] * 4)?;
+                Some(egui::ColorImage::from_rgba_unmultiplied(size, &data))
+            });
+            Thumbnail::Drawn(picture.unwrap_or_default())
+        }))
+    }
+}
+/// What TECTA comes with.
+#[derive(Clone, Copy, PartialEq)]
+enum Make {
+    /// Stands in a wall, in an opening of its own.
+    Window(Design),
+    /// Goes on what is built.
+    Ornament(OrnamentKind),
+}
+impl Make {
+    fn all() -> impl Iterator<Item = Self> {
+        // Tracery stands in a wall now.
+        let ornaments = OrnamentKind::ALL
+            .into_iter()
+            .filter(|k| *k != OrnamentKind::Window);
+        Design::all()
+            .into_iter()
+            .map(Self::Window)
+            .chain(ornaments.map(Self::Ornament))
+    }
+
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Window(d) => d.label(),
+            Self::Ornament(k) => k.label(),
+        }
+    }
+
+    fn category(&self) -> &'static str {
+        match self {
+            Self::Window(_) => WINDOWS,
+            Self::Ornament(_) => ORNAMENTS,
+        }
+    }
+
+    fn era(&self) -> &'static str {
+        match self {
+            Self::Window(_) => ERAS[1].0,
+            Self::Ornament(_) => ERAS[0].0,
+        }
+    }
+
+    fn picture(&self, side: usize) -> preview::Picture {
+        match self {
+            Self::Window(d) => d.picture(side),
+            Self::Ornament(k) => k.part().picture(side),
+        }
+    }
+
+    fn matches(&self, words: &str) -> bool {
+        let own = format!("{} {} {}", self.label(), self.category(), self.era()).to_lowercase();
+        words.split_whitespace().all(|w| own.contains(w))
+    }
+}
+/// One of them with its picture, drawn when the library is first open.
+struct BuiltIn {
+    make: Make,
+    drawing: Option<Task<preview::Picture>>,
+    preview: Option<Thumbnail>,
+}
+/// What a tile holds: a place in the entries or the built-in designs.
+#[derive(Clone, Copy, PartialEq)]
+enum Held {
+    Entry(usize),
+    Design(usize),
+}
+/// The categories of what TECTA comes with.
+const WINDOWS: &str = "Windows";
+const ORNAMENTS: &str = "Ornaments";
+/// The times assets belong to, and what each means.
+const ERAS: [(&str, &str); 3] = [
+    (
+        "Medieval",
+        "Castles, churches and timber houses, up to about 1500",
+    ),
+    (
+        "Classic",
+        "Town houses, shops and stations, about 1700 to 1930",
+    ),
+    ("Modern", "Buildings of today"),
+];
+
 #[derive(Resource, Default)]
 pub struct Library {
     pub open: bool,
-    targets: Vec<(egui::Rect, usize)>,
-    bounds: Option<egui::Rect>,
+    designs: Vec<BuiltIn>,
+    /// The design whose details are shown.
+    design: Option<usize>,
+    targets: Vec<(egui::Rect, Held)>,
     search: String,
     entries: Vec<Entry>,
     notice: String,
@@ -477,6 +645,8 @@ pub struct Library {
     selected: Option<PathBuf>,
     /// The chosen category; empty for all.
     category: String,
+    /// The chosen time; empty for any.
+    era: String,
     tile: TileSize,
     window: Option<crate::dialog::Pending>,
 }
@@ -498,8 +668,7 @@ impl TileSize {
     }
 
     pub(crate) fn slider(&mut self, ui: &mut egui::Ui) {
-        ui.spacing_mut().slider_width = 74.0;
-        ui.add(egui::Slider::new(&mut self.0, 64.0..=180.0).show_value(false))
+        crate::workspace::chrome::size_slider(ui, &mut self.0, 64.0..=180.0, "Thumbnail size")
             .on_hover_text("Thumbnail size");
     }
 }
@@ -554,10 +723,7 @@ impl Library {
             meta.z_up = z_up;
             meta.scale_override = true;
             meta.z_up_override = true;
-            self.entries.push(Entry {
-                meta,
-                status: Status::Waiting,
-            });
+            self.entries.push(Entry::new(meta));
         }
         self.request_load(path);
     }
@@ -626,10 +792,9 @@ impl Library {
         if let Some(entry) = self.entries.iter_mut().find(|e| e.meta.path == path) {
             entry.status = Status::Ready(proto);
         } else {
-            self.entries.push(Entry {
-                meta: Meta::new(path),
-                status: Status::Ready(proto),
-            });
+            let mut entry = Entry::new(Meta::new(path));
+            entry.status = Status::Ready(proto);
+            self.entries.push(entry);
         }
         self.ready_generation = self.ready_generation.wrapping_add(1);
     }
@@ -639,16 +804,18 @@ impl Library {
             self.notice = "Already registered.".into();
             return;
         }
-        self.entries.push(Entry {
-            meta: Meta::new(path),
-            status: Status::Waiting,
-        });
+        self.entries.push(Entry::new(Meta::new(path)));
         self.search.clear();
         self.notice.clear();
     }
     fn save(&mut self) {
         let path = catalog();
-        let data: String = self.entries.iter().map(|e| e.meta.encode()).collect();
+        let data: String = self
+            .entries
+            .iter()
+            .filter(|e| !e.meta.bundled)
+            .map(|e| e.meta.encode())
+            .collect();
         if let Err(e) =
             fs::create_dir_all(path.parent().unwrap()).and_then(|_| fs::write(&path, data))
         {
@@ -660,8 +827,13 @@ pub struct LibraryPlugin;
 impl Plugin for LibraryPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Library>()
+            .init_resource::<bundled::KnownImages>()
+            .add_systems(Update, bundled::arrive)
             .add_systems(Startup, restore)
-            .add_systems(Update, (imports, place).chain())
+            .add_systems(
+                Update,
+                (imports, place.before(crate::ornament::carry)).chain(),
+            )
             .add_systems(
                 EguiPrimaryContextPass,
                 panel.after(crate::workspace::WorkspacePass),
@@ -669,12 +841,19 @@ impl Plugin for LibraryPlugin {
     }
 }
 fn restore(mut lib: ResMut<Library>) {
+    lib.designs = Make::all()
+        .map(|make| BuiltIn {
+            make,
+            drawing: None,
+            preview: None,
+        })
+        .collect();
+    lib.entries = bundled::all().into_iter().map(Entry::new).collect();
     if let Ok(text) = fs::read_to_string(catalog()) {
-        for meta in text.lines().filter_map(Meta::decode) {
-            lib.entries.push(Entry {
-                meta,
-                status: Status::Waiting,
-            });
+        // Projects dropped on TECTA once were taken for models.
+        let models = |m: &Meta| !crate::project::is_project(&m.path);
+        for meta in text.lines().filter_map(Meta::decode).filter(models) {
+            lib.entries.push(Entry::new(meta));
         }
     }
 }
@@ -684,12 +863,29 @@ fn imports(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    mut known: ResMut<bundled::KnownImages>,
+    mut cache: ResMut<crate::materials::MaterialCache>,
 ) {
     for event in files.read() {
-        if let FileDragAndDrop::DroppedFile { path_buf, .. } = event {
+        if let FileDragAndDrop::DroppedFile { path_buf, .. } = event
+            // Those open instead.
+            && !crate::project::is_project(path_buf)
+        {
             lib.open = true;
             lib.register(path_buf.clone());
             lib.save();
+        }
+    }
+    if lib.open {
+        for b in lib.designs.iter_mut().filter(|b| b.preview.is_none()) {
+            let make = b.make;
+            let task = b.drawing.get_or_insert_with(|| {
+                AsyncComputeTaskPool::get().spawn(async move { make.picture(PICTURE) })
+            });
+            if let Some(picture) = block_on(future::poll_once(task)) {
+                b.preview = Some(Thumbnail::Drawn(picture));
+                b.drawing = None;
+            }
         }
     }
     let has_loading = lib
@@ -713,13 +909,28 @@ fn imports(
                         let textures: Vec<_> = model
                             .images
                             .into_iter()
-                            .map(|image| images.add(image))
+                            .enumerate()
+                            .map(|(i, image)| {
+                                let image = images.add(image);
+                                known.note(&image, &e.meta.path, i);
+                                image
+                            })
                             .collect();
                         let mut has_normal = Vec::with_capacity(model.materials.len());
                         let mats: Vec<_> = model
                             .materials
                             .into_iter()
                             .map(|mut imported| {
+                                if let Some(texture) = imported.builtin {
+                                    has_normal.push(true);
+                                    return known.dress(
+                                        imported.material,
+                                        texture,
+                                        &mut cache,
+                                        &mut images,
+                                        &mut materials,
+                                    );
+                                }
                                 has_normal.push(imported.normal.is_some());
                                 imported.material.base_color_texture =
                                     imported.base_color.map(|i| textures[i].clone());
@@ -785,7 +996,7 @@ fn imports(
         } else if lib.open {
             lib.entries
                 .iter()
-                .position(|e| matches!(e.status, Status::Waiting))
+                .position(|e| !e.meta.bundled && matches!(e.status, Status::Waiting))
         } else {
             None
         };
@@ -794,11 +1005,12 @@ fn imports(
             lib.entries[i].status =
                 Status::Loading(AsyncComputeTaskPool::get().spawn(async move {
                     std::panic::catch_unwind(|| {
-                        let model = import::load(&meta.path)?;
+                        let mut model = import::load(&meta.path)?;
                         let mut effective = meta;
                         effective.apply_detected(model.unit_scale, model.z_up);
                         let preview = thumbnail(&model, &effective);
                         let (bounds_min, bounds_max, span_x) = model_bounds(&model, &effective);
+                        model.add_picture_copies();
                         Ok((model, preview, bounds_min, bounds_max, span_x))
                     })
                     .unwrap_or_else(|_| Err("Invalid model data.".to_owned()))
@@ -808,24 +1020,28 @@ fn imports(
 }
 /// The entries as pictures in columns. Records where each can be dragged
 /// from.
-fn grid(ui: &mut egui::Ui, lib: &mut Library, floor: &str) {
+fn grid(ui: &mut egui::Ui, lib: &mut Library, floor: &str, height: f32) {
     use crate::workspace::chrome;
-    let shown: Vec<usize> = lib
-        .entries
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| {
-            e.meta.matches(&lib.search)
-                && (lib.category.is_empty() || e.meta.category == lib.category)
-        })
-        .map(|(i, _)| i)
-        .collect();
+    let words = lib.search.to_lowercase();
+    let made = lib.designs.iter().enumerate().filter(|(_, b)| {
+        (lib.category.is_empty() || lib.category == b.make.category())
+            && (lib.era.is_empty() || lib.era == b.make.era())
+            && b.make.matches(&words)
+    });
+    let mut shown: Vec<Held> = made.map(|(i, _)| Held::Design(i)).collect();
+    shown.extend(
+        lib.entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                e.meta.matches(&lib.search)
+                    && (lib.category.is_empty() || e.meta.category == lib.category)
+                    && (lib.era.is_empty() || e.meta.era == lib.era)
+            })
+            .map(|(i, _)| Held::Entry(i)),
+    );
     if shown.is_empty() {
-        ui.weak(if lib.entries.is_empty() {
-            "Add models from your computer, then drag them into the scene."
-        } else {
-            "Nothing matches."
-        });
+        ui.weak("Nothing matches.");
         return;
     }
     ui.weak(format!("Drag into the scene, onto {floor}"));
@@ -834,19 +1050,71 @@ fn grid(ui: &mut egui::Ui, lib: &mut Library, floor: &str) {
     egui::ScrollArea::vertical()
         .id_salt("asset_grid")
         .auto_shrink([false, true])
-        .max_height((ui.ctx().viewport_rect().height() - 420.0).clamp(180.0, 560.0))
+        .max_height(height)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(GAP, GAP);
             let (tile, columns) = lib.tile.fit(ui.available_width() - 4.0, GAP);
             for row in shown.chunks(columns) {
                 ui.horizontal(|ui| {
-                    for &i in row {
-                        let entry = &mut lib.entries[i];
+                    for &held in row {
                         let (rect, response) = ui.allocate_exact_size(
                             egui::vec2(tile, tile + NAME),
                             egui::Sense::click_and_drag(),
                         );
+                        let i = match held {
+                            Held::Entry(i) => i,
+                            Held::Design(i) => {
+                                if response.clicked() {
+                                    (lib.design, lib.selected) = (Some(i), None);
+                                }
+                                if !ui.is_rect_visible(rect) {
+                                    continue;
+                                }
+                                let made = &mut lib.designs[i];
+                                let picture =
+                                    egui::Rect::from_min_size(rect.min, egui::Vec2::splat(tile));
+                                let state = chrome::Tile {
+                                    selected: lib.design == Some(i),
+                                    hovered: response.hovered(),
+                                };
+                                let label = made.make.label();
+                                let place = match made.make {
+                                    Make::Window(_) => "a wall",
+                                    Make::Ornament(kind) => kind.place(),
+                                };
+                                chrome::tile(ui.painter(), rect, picture, label, state);
+                                if let Some(preview) = &mut made.preview {
+                                    egui::Image::new((
+                                        preview.texture(ui.ctx()),
+                                        egui::Vec2::splat(tile),
+                                    ))
+                                    .paint_at(ui, picture.shrink(4.0));
+                                }
+                                lib.targets.push((rect.intersect(ui.clip_rect()), held));
+                                if response.dragged() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                                    // R turns it now, instead of writing.
+                                    ui.memory_mut(|m| {
+                                        if let Some(field) = m.focused() {
+                                            m.surrender_focus(field);
+                                        }
+                                    });
+                                }
+                                response.on_hover_text(format!("{label}\nDrag it onto {place}"));
+                                continue;
+                            }
+                        };
+                        let entry = &mut lib.entries[i];
+                        // Read ahead of the drag it may become.
+                        if entry.meta.bundled
+                            && response.hovered()
+                            && matches!(entry.status, Status::Waiting)
+                            && !lib.requested.contains(&entry.meta.path)
+                        {
+                            lib.requested.push(entry.meta.path.clone());
+                        }
                         if response.clicked() {
+                            lib.design = None;
                             lib.selected = Some(entry.meta.path.clone());
                         }
                         if !ui.is_rect_visible(rect) {
@@ -858,6 +1126,24 @@ fn grid(ui: &mut egui::Ui, lib: &mut Library, floor: &str) {
                             hovered: response.hovered(),
                         };
                         chrome::tile(ui.painter(), rect, picture, &entry.meta.name(), state);
+                        let failed = matches!(entry.status, Status::Failed(_));
+                        if let Some(own) = entry.picture().filter(|_| !failed) {
+                            egui::Image::new((own.texture(ui.ctx()), egui::Vec2::splat(tile)))
+                                .paint_at(ui, picture.shrink(4.0));
+                            lib.targets.push((rect.intersect(ui.clip_rect()), held));
+                            if response.dragged() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                            }
+                            let how = if entry.meta.opening.is_some() {
+                                "Drag it onto a wall; it cuts its own opening"
+                            } else if entry.meta.mount == placement::PlacementMode::Wall {
+                                "Drag it onto a wall"
+                            } else {
+                                "Drag it into the scene"
+                            };
+                            response.on_hover_text(format!("{}\n{how}", entry.meta.name()));
+                            continue;
+                        }
                         match &mut entry.status {
                             Status::Ready(model) => {
                                 egui::Image::new((
@@ -865,7 +1151,7 @@ fn grid(ui: &mut egui::Ui, lib: &mut Library, floor: &str) {
                                     egui::Vec2::splat(tile),
                                 ))
                                 .paint_at(ui, picture.shrink(4.0));
-                                lib.targets.push((rect.intersect(ui.clip_rect()), i));
+                                lib.targets.push((rect.intersect(ui.clip_rect()), held));
                                 if response.dragged() {
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                                 }
@@ -905,10 +1191,15 @@ fn grid(ui: &mut egui::Ui, lib: &mut Library, floor: &str) {
 fn properties(ui: &mut egui::Ui, entry: &mut Entry, save: &mut bool) {
     ui.label("Category");
     *save |= ui
-        .text_edit_singleline(&mut entry.meta.category)
+        .add(
+            egui::TextEdit::singleline(&mut entry.meta.category)
+                .margin(egui::Margin::symmetric(8, 5)),
+        )
         .lost_focus();
     ui.label("Tags");
-    *save |= ui.text_edit_singleline(&mut entry.meta.tags).lost_focus();
+    *save |= ui
+        .add(egui::TextEdit::singleline(&mut entry.meta.tags).margin(egui::Margin::symmetric(8, 5)))
+        .lost_focus();
     ui.horizontal(|ui| {
         ui.label("Metres per unit");
         if ui
@@ -922,7 +1213,7 @@ fn properties(ui: &mut egui::Ui, entry: &mut Entry, save: &mut bool) {
             entry.meta.scale_override = true;
             *save = true;
         }
-        if ui.checkbox(&mut entry.meta.z_up, "Z up").changed() {
+        if crate::workspace::chrome::checkbox(ui, &mut entry.meta.z_up, "Z up").changed() {
             entry.meta.z_up_override = true;
             entry.status = Status::Waiting;
             *save = true;
@@ -930,7 +1221,7 @@ fn properties(ui: &mut egui::Ui, entry: &mut Entry, save: &mut bool) {
         if (entry.meta.scale_override || entry.meta.z_up_override)
             && ui
                 .button("Auto")
-                .on_hover_text("Use file-declared units and axis")
+                .on_hover_text("Use the units and the up direction in the file")
                 .clicked()
         {
             entry.meta.scale = 1.;
@@ -942,8 +1233,7 @@ fn properties(ui: &mut egui::Ui, entry: &mut Entry, save: &mut bool) {
         }
     });
     let mut has_opening = entry.meta.opening.is_some();
-    if ui
-        .checkbox(&mut has_opening, "Wall opening (window / door)")
+    if crate::workspace::chrome::checkbox(ui, &mut has_opening, "Wall opening (window / door)")
         .changed()
     {
         entry.meta.opening = has_opening.then(OpeningMeta::default);
@@ -987,7 +1277,7 @@ fn properties(ui: &mut egui::Ui, entry: &mut Entry, save: &mut bool) {
             });
         }
         ui.horizontal(|ui| {
-            ui.label("Anchor");
+            ui.label("Shift");
             for c in [
                 &mut opening.anchor.x,
                 &mut opening.anchor.y,
@@ -1014,7 +1304,6 @@ fn panel(
     mut lib: ResMut<Library>,
     levels: Res<Levels>,
     capture: Res<crate::look::Capture>,
-    mut glass: ResMut<crate::glass::GlassSurfaces>,
 ) -> Result {
     if !lib.open || capture.hiding() {
         return Ok(());
@@ -1022,11 +1311,7 @@ fn panel(
     let lib = &mut *lib;
     lib.targets.clear();
     let egui_ctx = ctx.ctx_mut()?;
-    let (mut open, mut save, mut remove) = (
-        !crate::workspace::chrome::take_evicted(egui_ctx, "Asset library"),
-        false,
-        None,
-    );
+    let (mut save, mut remove) = (false, None);
     let start = lib
         .selected
         .as_deref()
@@ -1040,116 +1325,145 @@ fn panel(
             save = true;
         }
     }
-    let frame = crate::workspace::chrome::safe_window(egui_ctx, "Asset library", 446.0, true)
-        .frame(crate::workspace::chrome::glass_window_frame())
-        .open(&mut open)
-        .default_width(416.)
-        .show(egui_ctx, |ui| {
-            ui.horizontal(|ui| {
-                if ui
-                    .button("+  Add models…")
-                    .on_hover_text("GLB, glTF, OBJ, FBX or USD. Files can also be dropped on TECTA")
-                    .clicked()
-                {
-                    lib.window = crate::dialog::show(
-                        crate::dialog::Kind::OpenMany,
-                        "Add models to the library",
-                        crate::dialog::MODELS,
-                        &start,
-                    );
-                }
-                ui.add(
-                    egui::TextEdit::singleline(&mut lib.search)
-                        .hint_text("Search")
-                        .desired_width((ui.available_width() - 100.0).max(80.0)),
-                );
-                lib.tile.slider(ui);
-            });
-            if !lib.notice.is_empty() {
-                ui.label(&lib.notice);
-            }
-            let mut categories: Vec<String> = lib
-                .entries
-                .iter()
-                .map(|e| e.meta.category.clone())
-                .filter(|c| !c.is_empty())
-                .collect();
-            categories.sort();
-            categories.dedup();
-            if !categories.contains(&lib.category) {
-                lib.category.clear();
-            }
-            if categories.len() > 1 {
-                ui.horizontal_wrapped(|ui| {
-                    ui.selectable_value(&mut lib.category, String::new(), "All");
-                    for c in categories {
-                        ui.selectable_value(&mut lib.category, c.clone(), c);
-                    }
-                });
-            }
-            ui.separator();
-            grid(ui, lib, &levels.current().name);
-            let chosen = lib.selected.clone();
-            if let Some(i) = lib
-                .entries
-                .iter()
-                .position(|e| Some(&e.meta.path) == chosen.as_ref())
+    crate::workspace::docks::drawer(egui_ctx, "asset_library", false, |ui| {
+        ui.horizontal(|ui| {
+            if ui
+                .button("+  Add models…")
+                .on_hover_text("GLB, glTF, OBJ, FBX or USD. Files can also be dropped on TECTA")
+                .clicked()
             {
-                ui.separator();
-                let entry = &mut lib.entries[i];
-                ui.horizontal(|ui| {
-                    ui.strong(entry.meta.name())
-                        .on_hover_text(entry.meta.path.display().to_string());
-                    match &entry.status {
-                        Status::Ready(m) => {
-                            let size = m.bounds_max - m.bounds_min;
-                            ui.weak(format!("{:.2} × {:.2} × {:.2} m", size.x, size.y, size.z))
-                                .on_hover_text("Width, height and depth");
-                        }
-                        Status::Failed(_) => {}
-                        _ => {
-                            ui.spinner();
-                        }
-                    }
-                });
-                match &entry.status {
-                    Status::Ready(m) => {
-                        for warning in &m.warnings {
-                            ui.weak(format!("!  {warning}"));
-                        }
-                    }
-                    Status::Failed(e) => {
-                        ui.strong(format!("!  {e}"));
-                    }
-                    _ => {}
-                }
-                ui.collapsing("Properties", |ui| {
-                    properties(ui, entry, &mut save);
-                });
-                ui.horizontal(|ui| {
-                    if ui.button("Reload").clicked() {
-                        entry.status = Status::Waiting;
-                    }
-                    if ui
-                        .button("Remove from library")
-                        .on_hover_text("The file and what is placed in the scene stay")
-                        .clicked()
-                    {
-                        remove = Some(i);
-                    }
-                });
+                lib.window = crate::dialog::show(
+                    crate::dialog::Kind::OpenMany,
+                    "Add models to the library",
+                    crate::dialog::MODELS,
+                    &start,
+                );
             }
         });
-    lib.open = open;
-    lib.bounds = frame.as_ref().map(|f| f.response.rect);
-    if let Some(frame) = frame {
-        glass.push_logical(
-            frame.response.rect,
-            f32::from(crate::workspace::chrome::PANEL_RADIUS),
-            crate::glass::GlassKind::Sheet,
-            egui_ctx.pixels_per_point(),
-        );
-    }
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut lib.search)
+                    .margin(egui::Margin::symmetric(9, 6))
+                    .hint_text("Search assets")
+                    .desired_width((ui.available_width() - 112.0).max(80.0)),
+            );
+            lib.tile.slider(ui);
+        });
+        if !lib.notice.is_empty() {
+            ui.label(&lib.notice);
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut lib.era, String::new(), "Any time");
+            for (era, about) in ERAS {
+                ui.selectable_value(&mut lib.era, era.to_owned(), era)
+                    .on_hover_text(about);
+            }
+        });
+        let mut categories: Vec<String> = lib
+            .entries
+            .iter()
+            .map(|e| e.meta.category.clone())
+            .filter(|c| !c.is_empty())
+            .chain(lib.designs.iter().map(|b| b.make.category().to_owned()))
+            .collect();
+        categories.sort();
+        categories.dedup();
+        if !categories.contains(&lib.category) {
+            lib.category.clear();
+        }
+        if categories.len() > 1 {
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut lib.category, String::new(), "All");
+                for c in categories {
+                    ui.selectable_value(&mut lib.category, c.clone(), c);
+                }
+            });
+        }
+        ui.separator();
+        // What is chosen shows below the pictures.
+        let chosen = lib.selected.is_some() || lib.design.is_some();
+        let height = ui.available_height() * if chosen { 0.62 } else { 1.0 } - 30.0;
+        grid(ui, lib, &levels.current().name, height.max(120.0));
+        egui::ScrollArea::vertical()
+            .id_salt("asset_details")
+            .show(ui, |ui| {
+                if let Some(made) = lib.design.and_then(|i| lib.designs.get(i)) {
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.strong(made.make.label());
+                        if let Make::Window(design) = made.make {
+                            let [w, h, _] = design.size();
+                            ui.weak(format!("{w:.2} × {h:.2} m"));
+                        }
+                    });
+                    ui.weak(match made.make {
+                        Make::Window(_) => {
+                            "Any size: panes, stones and mouldings are made anew for it.".to_owned()
+                        }
+                        Make::Ornament(kind) => {
+                            format!("Goes on {}. Set its size once it is placed.", kind.place())
+                        }
+                    });
+                }
+                let chosen = lib.selected.clone();
+                if let Some(i) = lib
+                    .entries
+                    .iter()
+                    .position(|e| Some(&e.meta.path) == chosen.as_ref())
+                {
+                    ui.separator();
+                    let entry = &mut lib.entries[i];
+                    ui.horizontal(|ui| {
+                        ui.strong(entry.meta.name())
+                            .on_hover_text(entry.meta.path.display().to_string());
+                        match &entry.status {
+                            Status::Ready(m) => {
+                                let size = m.bounds_max - m.bounds_min;
+                                ui.weak(format!("{:.2} × {:.2} × {:.2} m", size.x, size.y, size.z))
+                                    .on_hover_text("Width, height and depth");
+                            }
+                            Status::Failed(_) => {}
+                            Status::Waiting if entry.meta.bundled => {}
+                            _ => {
+                                ui.spinner();
+                            }
+                        }
+                    });
+                    if !entry.meta.credit.is_empty() {
+                        ui.weak(&entry.meta.credit);
+                    }
+                    match &entry.status {
+                        Status::Ready(m) => {
+                            for warning in &m.warnings {
+                                ui.weak(format!("!  {warning}"));
+                            }
+                        }
+                        Status::Failed(e) => {
+                            ui.strong(format!("!  {e}"));
+                        }
+                        _ => {}
+                    }
+                    if entry.meta.bundled {
+                        return;
+                    }
+                    ui.collapsing("Properties", |ui| {
+                        properties(ui, entry, &mut save);
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button("Reload").clicked() {
+                            entry.status = Status::Waiting;
+                        }
+                        if ui
+                            .button("Remove from library")
+                            .on_hover_text("The file and what is placed in the scene stay")
+                            .clicked()
+                        {
+                            remove = Some(i);
+                        }
+                    });
+                }
+            });
+    });
     if let Some(i) = remove {
         lib.entries.remove(i);
         lib.targets.clear();
@@ -1161,6 +1475,17 @@ fn panel(
     Ok(())
 }
 
+/// Where on a wall a window or door held over it goes.
+struct WallSpot {
+    entity: Entity,
+    id: crate::scene::ObjectId,
+    at: f32,
+    face: Face,
+    /// Height of the pointer.
+    up: f32,
+    plane: (Vec3, Vec3),
+}
+
 // Sample press and release in event order, including fast drags that
 // start and finish between two egui frames.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -1168,7 +1493,7 @@ fn place(
     mut lib: ResMut<Library>,
     mut events: MessageReader<bevy::window::WindowEvent>,
     mut pointer: Local<Option<Vec2>>,
-    mut dragging: Local<Option<usize>>,
+    (mut dragging, mut early): (Local<Option<Held>>, Local<Option<Vec2>>),
     levels: Res<Levels>,
     mut ids: ResMut<ObjectIds>,
     mut commands: Commands,
@@ -1176,11 +1501,13 @@ fn place(
     camera: Single<(&Camera, &GlobalTransform), With<ViewportCamera>>,
     window: Single<(Entity, &Window), With<PrimaryWindow>>,
     region: Res<ViewportRegion>,
-    (snap, keys, placement_settings, mut placement_preview): (
+    (snap, keys, placement_settings, mut placement_preview, mut ghosts, (mut holes, lock)): (
         Res<Snapping>,
         Res<ButtonInput<KeyCode>>,
         Res<PlacementSettings>,
         ResMut<PlacementPreview>,
+        ResMut<Ghosts>,
+        (ResMut<HolePreview>, Res<SillLock>),
     ),
     (selected, mut counter): (
         Query<Entity, With<crate::selection::Selected>>,
@@ -1194,14 +1521,38 @@ fn place(
         Query<(), (With<crate::scene::ObjectId>, Without<Ground>)>,
         Query<&ChildOf>,
     ),
+    (mut materials, mut carried, panels): (
+        ResMut<crate::materials::MaterialLibrary>,
+        ResMut<crate::ornament::Carried>,
+        Res<crate::glass::GlassSurfaces>,
+    ),
 ) {
     let (window_id, window) = *window;
-    let buttons = crate::selection::pointer_buttons(window_id, &mut pointer, events.read());
+    let mut buttons = crate::selection::pointer_buttons(window_id, &mut pointer, events.read());
     if !lib.open || !window.focused || keys.just_pressed(KeyCode::Escape) {
         if dragging.take().is_some() {
             placement_preview.active = false;
         }
         return;
+    }
+    // A model dropped before it was read goes down once it is.
+    if let Some(Held::Entry(i)) = *dragging
+        && let Some(e) = lib.entries.get(i)
+        && matches!(e.status, Status::Waiting | Status::Loading(_))
+        && buttons.press.is_none()
+    {
+        if let Some(p) = buttons.release {
+            *early = Some(p);
+        }
+        let path = e.meta.path.clone();
+        lib.request_load(&path);
+        ghosts.say(Fit::Ready, "Loading…");
+        return;
+    }
+    if buttons.press.is_some() {
+        *early = None;
+    } else if dragging.is_some() && early.is_some() {
+        buttons.release = early.take();
     }
     if let Some(p) = buttons.press {
         *dragging = lib
@@ -1222,12 +1573,181 @@ fn place(
         walls.contains(owner)
     };
 
+    // Where on which wall a window or door held at `ray` goes.
+    let on_wall = |ray: Ray3d, ray_cast: &mut MeshRayCast, holes: &HolePreview| {
+        let owner = |e: Entity| face_meshes.get(e).map_or(e, ChildOf::parent);
+        let is_wall = |e: Entity| walls.contains(owner(e));
+        let settings = MeshRayCastSettings::default()
+            .with_filter(&is_wall)
+            .always_early_exit();
+        let hit = ray_cast
+            .cast_ray(ray, &settings)
+            .first()
+            .map(|(e, hit)| (owner(*e), hit.point, hit.distance));
+        // Over the hole the preview cut there is no wall to hit.
+        let hole = holes.hit(ray, |e| walls.get(e).ok().map(|w| w.3.clone()));
+        let (entity, point, _) = match (hit, hole) {
+            (Some(a), Some(b)) => {
+                if a.2 < b.2 {
+                    a
+                } else {
+                    b
+                }
+            }
+            (a, b) => a.or(b)?,
+        };
+        let (_, id, wall, frame) = walls.get(entity).ok()?;
+        let (face, t, up) = frame.locate(point)?;
+        let mut at = t;
+        if let Some(step) = snap.translate_step()
+            && !snapping::bypass_held(&keys)
+        {
+            at = snapping::snap(at, step);
+        }
+        let at = at.clamp(0.05, (wall.length() - 0.05).max(0.05));
+        Some(WallSpot {
+            entity,
+            id: *id,
+            at,
+            face,
+            up,
+            plane: (point, frame.frame.normal(face, t)),
+        })
+    };
+
+    // Windows go where they are held, or at the height that is set. Doors
+    // stand on the floor.
+    let step = snap
+        .translate_step()
+        .filter(|_| !snapping::bypass_held(&keys));
+    let raised = |frame: &OpeningFrame, spot: &WallSpot, fixture: &mut WallFixture| {
+        if fixture.kind == FixtureKind::Window {
+            fixture.sill = frame.sill_at(spot.up, fixture.height, step, *lock);
+        }
+    };
+
+    // An ornament finds its own place.
+    if let Some(Held::Design(i)) = *dragging
+        && let Some(Make::Ornament(kind)) = lib.designs.get(i).map(|b| b.make)
+    {
+        let Some(cursor) = buttons.release.or_else(|| window.cursor_position()) else {
+            return;
+        };
+        let over = region
+            .0
+            .is_some_and(|r| r.as_rect().contains(cursor * window.scale_factor()))
+            && !panels.over_panel(cursor * window.scale_factor());
+        if over {
+            carried.0 = Some(crate::ornament::Carry {
+                kind,
+                pointer: cursor,
+                dropped: buttons.release.is_some(),
+            });
+        }
+        if buttons.release.is_some() {
+            *dragging = None;
+        }
+        return;
+    }
+
+    // A design goes on a wall, and is made for it.
+    if let Some(Held::Design(i)) = *dragging
+        && let Some(Make::Window(design)) = lib.designs.get(i).map(|b| b.make)
+    {
+        let Some(cursor) = buttons.release.or_else(|| window.cursor_position()) else {
+            return;
+        };
+        let over = region
+            .0
+            .is_some_and(|r| r.as_rect().contains(cursor * window.scale_factor()))
+            && !panels.over_panel(cursor * window.scale_factor());
+        let spot = camera
+            .viewport_to_world(view, cursor)
+            .ok()
+            .filter(|_| over)
+            .and_then(|ray| on_wall(ray, &mut ray_cast, &holes));
+        let seat = spot.as_ref().and_then(|spot| {
+            let (_, _, wall, frame) = walls.get(spot.entity).ok()?;
+            let mut fixture =
+                WallFixture::designed(spot.id, wall.level, spot.at, spot.face, design);
+            raised(frame, spot, &mut fixture);
+            let seat = fixtures::seat(frame, wall, &fixture);
+            Some((spot, wall, frame, fixture, seat))
+        });
+        if buttons.release.is_none() {
+            let Some((spot, wall, frame, fixture, seat)) = seat else {
+                if over {
+                    ghosts.say(Fit::Blocked, "Hold it over a wall");
+                }
+                return;
+            };
+            let (at, fit, words) = match seat {
+                Ok(at) => {
+                    holes.want = Some(Hole {
+                        wall: spot.entity,
+                        opening: fixture.as_opening(),
+                        plane: spot.plane,
+                    });
+                    (at, Fit::Ready, design.label())
+                }
+                Err(why) => (
+                    fixtures::loose_seat(&frame.frame, &fixture, spot.plane),
+                    Fit::Blocked,
+                    why.label(),
+                ),
+            };
+            let size = Vec2::new(fixture.width, fixture.height);
+            let depths = fixture.depths(wall);
+            ghosts.show_made("placement", fit, &(design, depths), at, || {
+                build_mesh(design.whole(size, depths))
+            });
+            ghosts.say(fit, words);
+            return;
+        }
+        *dragging = None;
+        if !over {
+            return;
+        }
+        match seat {
+            None => lib.notice = "Not placed: windows go on a wall".into(),
+            Some((.., Err(why))) => lib.notice = format!("Not placed: {}", why.label()),
+            Some((.., fixture, Ok(at))) => {
+                ghosts.settle("placement");
+                let (slots, mut changes) = materials.noting(|lib| joinery::materials(&design, lib));
+                let id = ids.next();
+                let new = ObjectSnapshot {
+                    id,
+                    name: Some(Name::new(format!("{} {}", design.label(), id.0))),
+                    transform: at,
+                    fixture: Some(fixture),
+                    materials: Some(slots),
+                    ..default()
+                };
+                for e in &selected {
+                    commands.entity(e).remove::<crate::selection::Selected>();
+                }
+                let e = history::spawn_snapshot(
+                    &mut commands,
+                    &new,
+                    &mut HashMap::new(),
+                    &HashMap::new(),
+                );
+                commands.entity(e).insert(counter.next());
+                changes.push(Change::Create(vec![new]));
+                history.record(Transaction::new(format!("Add {}", design.label()), changes));
+                lib.notice.clear();
+            }
+        }
+        return;
+    }
+
     // Live collision-aware preview while dragging a catalog asset over the viewport.
     if buttons.release.is_none()
-        && let Some(i) = *dragging
+        && let Some(Held::Entry(i)) = *dragging
         && let Some(Entry {
             meta,
             status: Status::Ready(model),
+            ..
         }) = lib.entries.get(i)
     {
         placement_preview.active = false;
@@ -1235,15 +1755,51 @@ fn place(
             && region
                 .0
                 .is_some_and(|r| r.as_rect().contains(cursor * window.scale_factor()))
-            && lib
-                .bounds
-                .is_none_or(|rect| !rect.contains(egui::pos2(cursor.x, cursor.y)))
+            && !panels.over_panel(cursor * window.scale_factor())
             && let Ok(ray) = camera.viewport_to_world(view, cursor)
         {
+            if let Some(opening) = meta.opening
+                && let Some(spot) = on_wall(ray, &mut ray_cast, &holes)
+                && let Ok((_, _, wall, frame)) = walls.get(spot.entity)
+            {
+                let opening = meta.flush(opening, frame.frame.thickness);
+                let mut fixture =
+                    WallFixture::from_meta(spot.id, wall.level, spot.at, spot.face, opening);
+                raised(frame, &spot, &mut fixture);
+                let (at, fit, words) = match fixtures::seat(frame, wall, &fixture) {
+                    Ok(at) => {
+                        holes.want = Some(Hole {
+                            wall: spot.entity,
+                            opening: fixture.as_opening(),
+                            plane: spot.plane,
+                        });
+                        (at, Fit::Ready, meta.name())
+                    }
+                    Err(why) => (
+                        fixtures::loose_seat(&frame.frame, &fixture, spot.plane),
+                        Fit::Blocked,
+                        why.label().to_owned(),
+                    ),
+                };
+                let at = at.to_matrix();
+                let pieces = model
+                    .reusable(meta)
+                    .parts
+                    .into_iter()
+                    .map(|p| {
+                        let own = at * p.transform.to_matrix();
+                        Piece::Shared(p.mesh, Transform::from_matrix(own))
+                    })
+                    .collect();
+                ghosts.show("placement", fit, pieces);
+                ghosts.say(fit, words);
+                return;
+            }
+            let mode = meta.mode(&placement_settings);
             let rc_settings = MeshRayCastSettings::default().with_filter(&is_scene);
             let hits = ray_cast.cast_ray(ray, &rc_settings);
             if let Some((raw_anchor, hit_normal)) = placement::resolve_surface_hit(
-                placement_settings.mode,
+                mode,
                 ray,
                 level.elevation,
                 level.height,
@@ -1257,7 +1813,7 @@ fn place(
                     snapping::bypass_held(&keys),
                 );
                 let (aligned, eff_normal) = placement::compute_placement(
-                    placement_settings.mode,
+                    mode,
                     anchor,
                     hit_normal,
                     placement_settings.surface_offset,
@@ -1281,13 +1837,21 @@ fn place(
                 placement_preview.bounds_max = model.bounds_max;
                 placement_preview.colliding = placement::check_collision(ghost, obstacles);
                 placement_preview.label = meta.name();
+                placement_preview.shapes = model
+                    .reusable(meta)
+                    .parts
+                    .into_iter()
+                    .map(|p| (p.mesh, p.transform.to_matrix()))
+                    .collect();
+            } else if mode == placement::PlacementMode::Wall {
+                ghosts.say(Fit::Blocked, "Hold it over a wall");
             }
         }
         return;
     }
 
     if let Some(p) = buttons.release
-        && let Some(i) = dragging.take()
+        && let Some(Held::Entry(i)) = dragging.take()
     {
         placement_preview.active = false;
         if let Some(Entry {
@@ -1297,42 +1861,30 @@ fn place(
             && region
                 .0
                 .is_some_and(|r| r.as_rect().contains(p * window.scale_factor()))
-            && lib
-                .bounds
-                .is_none_or(|rect| !rect.contains(egui::pos2(p.x, p.y)))
+            && !panels.over_panel(p * window.scale_factor())
             && let Ok(ray) = camera.viewport_to_world(view, p)
         {
             let meta = &lib.entries[i].meta;
             let wall_attachment = meta.opening.and_then(|opening| {
-                let is_wall = |e: Entity| {
-                    walls.contains(e)
-                        || face_meshes.get(e).is_ok_and(|p| walls.contains(p.parent()))
-                };
-                let settings = MeshRayCastSettings::default()
-                    .with_filter(&is_wall)
-                    .always_early_exit();
-                let (hit_entity, hit) = ray_cast.cast_ray(ray, &settings).first()?;
-                let wall_entity = face_meshes
-                    .get(*hit_entity)
-                    .map_or(*hit_entity, ChildOf::parent);
-                let (_, wall_id, wall, frame) = walls.get(wall_entity).ok()?;
-                let (face, mut at, _) = frame.locate(hit.point)?;
-                if let Some(step) = snap.translate_step()
-                    && !snapping::bypass_held(&keys)
-                {
-                    at = snapping::snap(at, step);
-                }
-                Some((
-                    opening,
-                    *wall_id,
-                    wall.level,
-                    at.clamp(0.05, (wall.length() - 0.05).max(0.05)),
-                    face,
-                ))
+                let spot = on_wall(ray, &mut ray_cast, &holes)?;
+                Some((opening, spot))
             });
-            if let Some((opening, host, wall_level, at, face)) = wall_attachment {
+            if let Some((opening, spot)) = wall_attachment {
+                let WallSpot { id, at, face, .. } = spot;
+                let Ok((_, _, wall, frame)) = walls.get(spot.entity) else {
+                    return;
+                };
+                let mut opening = meta.flush(opening, frame.frame.thickness);
+                let mut fixture = WallFixture::from_meta(id, wall.level, at, face, opening);
+                raised(frame, &spot, &mut fixture);
+                opening.sill = fixture.sill;
+                if let Err(why) = fixtures::seat(frame, wall, &fixture) {
+                    lib.notice = format!("Not placed: {}", why.label());
+                    return;
+                }
+                ghosts.settle("placement");
                 let snaps =
-                    model.fixture_snapshots(meta, opening, &mut ids, host, wall_level, at, face);
+                    model.fixture_snapshots(meta, opening, &mut ids, id, wall.level, at, face);
                 let mut spawned = HashMap::new();
                 let existing = HashMap::new();
                 for e in &selected {
@@ -1350,10 +1902,11 @@ fn place(
                 ));
                 lib.notice.clear();
             } else {
+                let mode = meta.mode(&placement_settings);
                 let rc_settings = MeshRayCastSettings::default().with_filter(&is_scene);
                 let hits = ray_cast.cast_ray(ray, &rc_settings);
                 let hit = placement::resolve_surface_hit(
-                    placement_settings.mode,
+                    mode,
                     ray,
                     level.elevation,
                     level.height,
@@ -1361,6 +1914,7 @@ fn place(
                     is_wall_hit,
                 );
                 if let Some((raw_anchor, hit_normal)) = hit {
+                    ghosts.settle("placement");
                     let anchor = placement::snap_anchor(
                         raw_anchor,
                         hit_normal,
@@ -1368,7 +1922,7 @@ fn place(
                         snapping::bypass_held(&keys),
                     );
                     let (aligned, eff_normal) = placement::compute_placement(
-                        placement_settings.mode,
+                        mode,
                         anchor,
                         hit_normal,
                         placement_settings.surface_offset,
@@ -1378,7 +1932,7 @@ fn place(
                         model.bounds_max,
                     );
                     let placed = Placement {
-                        mode: placement_settings.mode,
+                        mode,
                         surface_offset: placement_settings.surface_offset,
                         rotation_deg: placement_settings.rotation_deg,
                         keep_world_up: placement_settings.keep_world_up,

@@ -7,10 +7,13 @@ use bevy::camera::visibility::VisibilitySystems;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 
+mod bend;
 pub(crate) mod design;
 mod edges;
 pub mod ops;
 pub(crate) mod panels;
+pub(crate) mod round;
+pub(crate) mod shape;
 mod tool;
 pub mod walls;
 
@@ -46,6 +49,11 @@ pub struct Mass {
     pub(crate) stair: Option<crate::stairs::Stair>,
     /// The ornament this mass was built from; face edits drop it.
     pub(crate) ornament: Option<crate::ornament::Ornament>,
+    /// How it is drawn: rounded edges and smooth curves.
+    pub(crate) finish: round::Finish,
+    /// The object this is an editable copy of. That one waits, out of sight,
+    /// for as long as the copy is there.
+    pub(crate) copy_of: Option<crate::scene::ObjectId>,
 }
 
 impl Mass {
@@ -64,9 +72,7 @@ impl Mass {
     /// The normal of every corner of every face, where a face meets others
     /// at a slight angle turned toward them: curves of an ornament shade
     /// as curves.
-    fn smooth(&self) -> Vec<Vec<Vec3>> {
-        // About 32 degrees: courses and arcs, not mouldings.
-        const ALONG: f32 = 0.85;
+    pub(crate) fn smooth(&self) -> Vec<Vec<Vec3>> {
         let normals: Vec<Vec3> = (0..self.faces.len()).map(|f| self.normal(f)).collect();
         let mut around = vec![Vec::new(); self.vertices.len()];
         for (f, face) in self.faces.iter().enumerate() {
@@ -83,7 +89,7 @@ impl Mass {
                         around[i as usize]
                             .iter()
                             .map(|&f| normals[f])
-                            .filter(|m| m.dot(n) > ALONG)
+                            .filter(|m| m.dot(n) > round::ALONG)
                             .sum::<Vec3>()
                             .normalize_or(n)
                     })
@@ -100,6 +106,8 @@ pub(crate) struct MassMesh {
     /// The first triangle of the second material, in ornaments that have one.
     pub second: Option<usize>,
     pub edges: Vec<(u32, u32)>,
+    /// How the faces are numbered.
+    pub topology: u64,
 }
 
 impl MassMesh {
@@ -108,49 +116,107 @@ impl MassMesh {
     }
 }
 
+#[derive(Default)]
+struct Sheet {
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    uvs: Vec<[f32; 2]>,
+    indices: Vec<u32>,
+    faces: Vec<u32>,
+}
+
+impl Sheet {
+    /// Adds a polygon that belongs to face `from`, whose texture faces
+    /// `along`. Without `normals` it is flat; where it is warped each of its
+    /// triangles is.
+    fn face(&mut self, points: &[Vec3], normals: Option<&[Vec3]>, from: usize, along: Vec3) {
+        let (n, triangles) = crate::solid::triangles(points);
+        if n == Vec3::ZERO {
+            return;
+        }
+        let along = if along == Vec3::ZERO { n } else { along };
+        let warped =
+            normals.is_none() && points.iter().any(|p| (*p - points[0]).dot(n).abs() > 1e-3);
+        let mut corner = |p: Vec3, n: Vec3| {
+            self.positions.push(p.to_array());
+            self.normals.push(n.to_array());
+            // Deterministic metric UVs (+U horizontal, +V up / up-slope).
+            self.uvs.push(crate::uv::project(p, along).to_array());
+            self.positions.len() as u32 - 1
+        };
+        if warped {
+            for t in triangles {
+                let [a, b, c] = t.map(|i| points[i]);
+                let own = (b - a).cross(c - a).normalize_or(n);
+                self.indices.extend([a, b, c].map(|p| corner(p, own)));
+                self.faces.push(from as u32);
+            }
+            return;
+        }
+        let base: Vec<u32> = points
+            .iter()
+            .enumerate()
+            .map(|(i, p)| corner(*p, normals.map_or(n, |s| s[i])))
+            .collect();
+        for t in triangles {
+            self.indices.extend(t.map(|i| base[i]));
+            self.faces.push(from as u32);
+        }
+    }
+}
+
 /// Mesh of `mass`, flat-shaded but for the curves of ornaments, with the
 /// face of each triangle.
 pub(crate) fn build(mass: &Mass) -> (Mesh, MassMesh) {
-    let mut positions = Vec::new();
-    let mut normals = Vec::new();
-    let mut uvs = Vec::new();
-    let mut indices = Vec::new();
-    let mut faces = Vec::new();
-    let smooth = mass.ornament.map(|_| mass.smooth());
+    let mut sheet = Sheet::default();
     // A mesh saved by another build may have other faces: then no colours,
     // unless they can be told.
     let second = mass.ornament.and_then(|part| part.second_in(mass));
     let mut second_triangle = None;
     let mut colors: Vec<[f32; 4]> = Vec::new();
-    for (f, face) in mass.faces.iter().enumerate() {
-        let n = mass.normal(f);
-        if face.len() < 3 || n == Vec3::ZERO {
-            continue;
+    let finish = mass.finish;
+    if finish.round > 0.0 && mass.ornament.is_none() {
+        let segments = match finish.round {
+            r if r < 0.02 => 2,
+            r if r < 0.1 => 4,
+            _ => 6,
+        };
+        let skin = mass.skin(finish.round, segments, finish.smooth, None);
+        for patch in &skin.patches {
+            let points: Vec<Vec3> = patch
+                .ring
+                .iter()
+                .map(|(i, _)| skin.points[*i as usize])
+                .collect();
+            let normals: Vec<Vec3> = patch.ring.iter().map(|(_, n)| *n).collect();
+            sheet.face(&points, Some(&normals), patch.from, mass.normal(patch.from));
         }
-        let (u, v) = mass.basis(f);
-        let points: Vec<Vec3> = face.iter().map(|&i| mass.vertices[i as usize]).collect();
-        let flat: Vec<Vec2> = points
-            .iter()
-            .map(|p| Vec2::new(p.dot(u), p.dot(v)))
-            .collect();
-        let base = positions.len() as u32;
-        if let Some((from, colours)) = &second {
-            colors.extend(points.iter().map(|_| colours[f]));
-            if f == *from {
-                second_triangle = Some(faces.len());
+    } else {
+        let smooth = (mass.ornament.is_some() || finish.smooth).then(|| mass.smooth());
+        for (f, face) in mass.faces.iter().enumerate() {
+            let n = mass.normal(f);
+            if face.len() < 3 || n == Vec3::ZERO {
+                continue;
+            }
+            let points: Vec<Vec3> = face.iter().map(|&i| mass.vertices[i as usize]).collect();
+            if let Some((from, _)) = &second
+                && f == *from
+            {
+                second_triangle = Some(sheet.faces.len());
+            }
+            sheet.face(&points, smooth.as_ref().map(|s| &s[f][..]), f, n);
+            if let Some((_, colours)) = &second {
+                colors.resize(sheet.positions.len(), colours[f]);
             }
         }
-        for (k, p) in points.iter().enumerate() {
-            positions.push(p.to_array());
-            normals.push(smooth.as_ref().map_or(n, |s| s[f][k]).to_array());
-            // Deterministic metric UVs (+U horizontal, +V up / up-slope).
-            uvs.push(crate::uv::project(*p, n).to_array());
-        }
-        for [a, b, c] in crate::walls::geometry::triangulate(&flat) {
-            indices.extend([base + a as u32, base + b as u32, base + c as u32]);
-            faces.push(f as u32);
-        }
     }
+    let Sheet {
+        positions,
+        normals,
+        uvs,
+        indices,
+        faces,
+    } = sheet;
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
@@ -166,6 +232,7 @@ pub(crate) fn build(mass: &Mass) -> (Mesh, MassMesh) {
         faces,
         second: second_triangle,
         edges: mass.edge_list(),
+        topology: crate::paint::topology(&mass.faces),
     };
     (mesh, parts)
 }

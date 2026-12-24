@@ -157,6 +157,7 @@ fn toolbar(ui: &mut egui::Ui, scripts: &mut Scripts) {
     });
     ui.add(
         egui::TextEdit::singleline(&mut scripts.path)
+            .margin(egui::Margin::symmetric(8, 5))
             .id(path_id())
             .desired_width(f32::INFINITY)
             .hint_text("Path to a .py file, for Open and Save as"),
@@ -169,7 +170,7 @@ fn toolbar(ui: &mut egui::Ui, scripts: &mut Scripts) {
     });
     ui.label(
         RichText::new("Scripts run with your own Windows permissions: run only scripts you trust.")
-            .size(11.0)
+            .size(12.5)
             .color(MUTED),
     );
 }

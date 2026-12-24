@@ -1,0 +1,162 @@
+Scanned textures and museum works in assets/library
+===================================================
+
+Everything named here is published under CC0 1.0 (public domain):
+https://creativecommons.org/publicdomain/zero/1.0/
+
+It may be used for any purpose, commercial work included, without
+attribution. The makers are named here all the same.
+
+Textures from Poly Haven
+------------------------
+
+https://polyhaven.com/license
+TECTA's copies are at most 2048 pixels a side; the painted iron and the
+canvas were made grey, so that they take any colour, and the plaster, the
+thatch and the concrete have other colours than the originals.
+
+Rough Wood by Rob Tuytel
+  https://polyhaven.com/a/rough_wood
+  In TECTA: aged-oak
+
+Old Planks 02 by Rob Tuytel
+  https://polyhaven.com/a/old_planks_02
+  In TECTA: old-planks
+
+Oak Veneer 01 by Jenelle van Heerden
+  https://polyhaven.com/a/oak_veneer_01
+  In TECTA: oak
+
+Walnut Veneer by Jenelle van Heerden
+  https://polyhaven.com/a/walnut_veneer
+  In TECTA: walnut
+
+Fine Grained Wood by Rob Tuytel
+  https://polyhaven.com/a/fine_grained_wood
+  In TECTA: dark-oak
+
+Wood Peeling Paint Weathered by Rob Tuytel, Dimitrios Savva
+  https://polyhaven.com/a/wood_peeling_paint_weathered
+  In TECTA: peeling-paint
+
+Rock Surface by Amal Kumar
+  https://polyhaven.com/a/rock_surface
+  In TECTA: sandstone
+
+Medieval Blocks 05 by Rob Tuytel
+  https://polyhaven.com/a/medieval_blocks_05
+  In TECTA: castle-stone
+
+White Sandstone Blocks 02 by Rob Tuytel
+  https://polyhaven.com/a/white_sandstone_blocks_02
+  In TECTA: white-stone-blocks
+
+Stone Wall 04 by Amal Kumar
+  https://polyhaven.com/a/stone_wall_04
+  In TECTA: grey-stone-wall
+
+Red Plaster Weathered by Amal Kumar
+  https://polyhaven.com/a/red_plaster_weathered
+  In TECTA: old-plaster
+
+Clay Plaster by Amal Kumar
+  https://polyhaven.com/a/clay_plaster
+  In TECTA: clay-plaster
+
+Thatch Roof Angled by Rob Tuytel (processing), Dimitrios Savva (photography)
+  https://polyhaven.com/a/thatch_roof_angled
+  In TECTA: thatch
+
+Medieval Red Brick by Rob Tuytel
+  https://polyhaven.com/a/medieval_red_brick
+  In TECTA: medieval-brick
+
+Clay Roof Tiles 02 by Amal Kumar
+  https://polyhaven.com/a/clay_roof_tiles_02
+  In TECTA: worn-roof-tiles
+
+Red Brick 03 by Rob Tuytel
+  https://polyhaven.com/a/red_brick_03
+  In TECTA: dark-red-brick
+
+Damaged Plaster by Amal Kumar
+  https://polyhaven.com/a/damaged_plaster
+  In TECTA: crumbling-plaster
+
+Concrete Wall 007 by Dario Barresi, Rico Cilliers, Charlotte Baglioni
+  https://polyhaven.com/a/concrete_wall_007
+  In TECTA: cast-concrete
+
+Green Metal Rust by Rob Tuytel
+  https://polyhaven.com/a/green_metal_rust
+  In TECTA: painted-iron
+
+Rough Linen by colormass, Rico Cilliers
+  https://polyhaven.com/a/rough_linen
+  In TECTA: canvas
+
+Textures from ambientCG
+-----------------------
+
+https://docs.ambientcg.com/license/
+Made by Lennart Demes.
+
+Metal046B
+  https://ambientcg.com/a/Metal046B
+  In TECTA: forged-iron
+
+Metal053C
+  https://ambientcg.com/a/Metal053C
+  In TECTA: rusted-iron
+
+Metal061C
+  https://ambientcg.com/a/Metal061C
+  In TECTA: lead
+
+Metal009
+  https://ambientcg.com/a/Metal009
+  In TECTA: brushed-steel
+
+Metal048C
+  https://ambientcg.com/a/Metal048C
+  In TECTA: old-brass
+
+Metal047B
+  https://ambientcg.com/a/Metal047B
+  In TECTA: bronze
+
+Metal058C
+  https://ambientcg.com/a/Metal058C
+  In TECTA: green-copper
+
+Metal027
+  https://ambientcg.com/a/Metal027
+  In TECTA: black-steel
+
+Works in the Cleveland Museum of Art (Open Access)
+--------------------------------------------------
+
+https://www.clevelandart.org/open-access
+The museum's photographs were used. It has no part in TECTA. The two
+capitals are reliefs worked out from a photograph of the front, so they are
+like the originals but not exact copies.
+
+Capital with Dragons, 1200s
+  https://clevelandart.org/art/1916.1984
+  In TECTA: Carved Dragon Capital
+
+Engaged Capital with a Supporting (Caryatidal) Figure Flanked by Lions, c. 1125-1150
+  https://clevelandart.org/art/1963.477
+  In TECTA: Carved Lion Capital
+
+Stained Glass Roundel with an Angel Holding a Scroll, c. 1425-50
+  https://clevelandart.org/art/1921.105
+  In TECTA: Round Stained Glass Window
+
+Stained Glass Panel with Male Donor, c. 1480
+  https://clevelandart.org/art/1919.1.1
+  In TECTA: Stained Glass Window
+
+The reliefs were worked out on the maker's computer with MoGe version 1
+(Microsoft, MIT licence) for the depth and SuperMat (MIT licence) for the
+colour without shadows. Neither program is part of TECTA.

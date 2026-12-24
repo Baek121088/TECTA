@@ -57,7 +57,10 @@ impl Plugin for SelectionPlugin {
                     clear_on_escape
                         .before(GizmoSystems)
                         .before(WallInputSystems),
-                    pick_in_viewport.after(GizmoSystems),
+                    pick_in_viewport
+                        .after(GizmoSystems)
+                        .after(crate::walls::fixtures::slide)
+                        .after(crate::ornament::place::slide),
                     apply_selection,
                 )
                     .chain(),
@@ -231,7 +234,13 @@ fn pick_in_viewport(
     keys: Res<ButtonInput<KeyCode>>,
     egui_input: Res<EguiWantsInput>,
     gizmo: Res<GizmoInteraction>,
-    tool: Res<EditorTool>,
+    (tool, sliding): (
+        Res<EditorTool>,
+        (
+            Option<Res<crate::walls::fixtures::Sliding>>,
+            Option<Res<crate::ornament::place::Sliding>>,
+        ),
+    ),
     region: Res<ViewportRegion>,
     glass: Res<crate::glass::GlassSurfaces>,
     mut pending: ResMut<Marquee>,
@@ -252,6 +261,7 @@ fn pick_in_viewport(
                 &GlobalTransform,
                 Has<Selected>,
                 &ViewVisibility,
+                Option<&crate::materials::SplitSource>,
             ),
             Without<crate::scene::Ground>,
         >,
@@ -266,6 +276,8 @@ fn pick_in_viewport(
             &ChildOf,
             Or<(
                 With<crate::walls::WallDetailMesh>,
+                // The glass and the wings of a window are the window.
+                With<crate::walls::fixtures::FixturePartMesh>,
                 With<crate::paths::PathPieceMesh>,
                 With<crate::materials::MaterialFaceMesh>,
             )>,
@@ -293,6 +305,9 @@ fn pick_in_viewport(
             && !glass.over_panel(start * window.scale_factor())
             && !egui_input.wants_any_pointer_input()
             && !gizmo.wants_pointer()
+            // A selected window or ornament that is being dragged.
+            && !sliding.0.is_some_and(|s| s.active())
+            && !sliding.1.is_some_and(|s| s.active())
         {
             pending.begin(start, toggle_held(&keys));
         }
@@ -315,13 +330,14 @@ fn pick_in_viewport(
     if let Some(rect) = gesture.bounds {
         let mut hits: Vec<_> = candidates
             .iter()
-            .filter(|(_, _, handle, transform, _, visible)| {
+            .filter(|(_, _, handle, transform, _, visible, split)| {
+                let handle = split.map_or(&handle.0, |s| &s.original);
                 visible.get()
-                    && meshes.get(&handle.0).is_some_and(|mesh| {
+                    && meshes.get(handle).is_some_and(|mesh| {
                         intersects_mesh(rect, mesh, transform, camera, camera_transform)
                     })
             })
-            .map(|(entity, id, _, _, selected, _)| (*id, entity, selected))
+            .map(|(entity, id, _, _, selected, ..)| (*id, entity, selected))
             .collect();
         hits.sort_by_key(|hit| hit.0);
         if !gesture.toggle {
@@ -424,32 +440,72 @@ fn apply_selection(
 
 /// Outline edges of each mesh in local space, computed on first use.
 #[derive(Resource, Default)]
-struct OutlineEdges(HashMap<AssetId<Mesh>, Arc<[[Vec3; 2]]>>);
+pub(crate) struct OutlineEdges(HashMap<AssetId<Mesh>, Arc<[[Vec3; 2]]>>);
+
+impl OutlineEdges {
+    /// The edges of `mesh`, worked out the first time they are asked for.
+    pub(crate) fn of(
+        &mut self,
+        mesh: &Handle<Mesh>,
+        meshes: &Assets<Mesh>,
+    ) -> Option<Arc<[[Vec3; 2]]>> {
+        if let Some(edges) = self.0.get(&mesh.id()) {
+            return Some(edges.clone());
+        }
+        let edges: Arc<[[Vec3; 2]]> = outline_edges(meshes.get(mesh)?).into();
+        self.0.insert(mesh.id(), edges.clone());
+        Some(edges)
+    }
+}
 
 fn draw_outlines(
     mut gizmos: Gizmos<OutlineGizmos>,
     mut cache: ResMut<OutlineEdges>,
     mut mesh_events: MessageReader<AssetEvent<Mesh>>,
     meshes: Res<Assets<Mesh>>,
-    selected: Query<(&Mesh3d, &GlobalTransform), With<Selected>>,
+    tool: Res<EditorTool>,
+    selected: Query<
+        (
+            &Mesh3d,
+            &GlobalTransform,
+            Option<&crate::materials::SplitSource>,
+            Option<&crate::mass::Mass>,
+            Option<(
+                &crate::walls::fixtures::WallFixture,
+                &bevy::camera::primitives::Aabb,
+            )>,
+        ),
+        With<Selected>,
+    >,
 ) {
     for event in mesh_events.read() {
         if let AssetEvent::Modified { id } | AssetEvent::Removed { id } = event {
             cache.0.remove(id);
         }
     }
-    for (mesh, transform) in &selected {
-        let id = mesh.id();
-        let edges = match cache.0.get(&id) {
-            Some(edges) => edges.clone(),
-            None => {
-                let Some(mesh) = meshes.get(id) else {
-                    continue;
-                };
-                let edges: Arc<[[Vec3; 2]]> = outline_edges(mesh).into();
-                cache.0.insert(id, edges.clone());
-                edges
+    // The Shape tool draws the edges itself.
+    if *tool == EditorTool::Shape {
+        return;
+    }
+    for (mesh, transform, split, mass, fixture) in &selected {
+        // Fine joinery would drown in its own edges: a box round it will do.
+        if let Some((_, bounds)) = fixture.filter(|(f, _)| f.design.is_some()) {
+            let (c, h) = (Vec3::from(bounds.center), Vec3::from(bounds.half_extents));
+            let own = Transform::from_translation(c).with_scale(h * 2.0);
+            gizmos.cube(*transform * own, OUTLINE_COLOR);
+            continue;
+        }
+        // Rounded edges are drawn as the one edge they were.
+        if let Some(mass) = mass.filter(|m| m.finish.round > 0.0) {
+            for (a, b) in mass.hard_edges() {
+                let [a, b] = [a, b].map(|i| transform.transform_point(mass.vertices[i as usize]));
+                gizmos.line(a, b, OUTLINE_COLOR);
             }
+            continue;
+        }
+        let whole = split.map_or(&mesh.0, |s| &s.original);
+        let Some(edges) = cache.of(whole, &meshes) else {
+            continue;
         };
         for [a, b] in edges.iter() {
             gizmos.line(

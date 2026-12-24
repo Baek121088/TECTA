@@ -1,8 +1,8 @@
 //! The Opening tool (O). Click a wall's face to cut an opening there; the
 //! press keeps following the cursor, so a drag places it. Click an opening
 //! to pick it and drag it along the wall or up and down. The bar over the
-//! viewport sets the head, sizes, orders, ring, ledge, louvres and the row:
-//! it edits the picked opening live, or the next new one. 1–5 pick the
+//! viewport sets the head, sizes, orders, ring, ledge, louvres and the row,
+//! and its padlock keeps new openings at one height: it edits the picked opening live, or the next new one. 1–5 pick the
 //! head; Delete removes the picked opening; Ctrl snaps nothing; Esc drops
 //! the drag, then the pick, then leaves.
 
@@ -14,6 +14,7 @@ use bevy_egui::input::EguiWantsInput;
 use super::openings::{self, Cut, Head, MAX_OPENINGS, Opening, OpeningFrame, WallOpenings};
 use super::{EditorTool, Wall, WallInputSystems};
 use crate::camera::{ViewportCamera, ViewportRegion};
+use crate::ghost::{Fit, Ghosts};
 use crate::history::{Change, History, HistoryRequest, Transaction};
 use crate::scene::{Ground, ObjectId};
 use crate::snapping::{self, Snapping};
@@ -23,6 +24,8 @@ pub struct OpeningToolPlugin;
 impl Plugin for OpeningToolPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<OpeningEdit>()
+            .init_resource::<openings::HolePreview>()
+            .init_resource::<openings::SillLock>()
             .insert_gizmo_config(
                 OpeningGizmos,
                 GizmoConfig {
@@ -69,6 +72,7 @@ enum Mark {
     Hover,
     Picked,
     New,
+    Blocked,
 }
 
 #[derive(Resource)]
@@ -222,8 +226,16 @@ fn opening_tool(
     camera: Single<(&Camera, &GlobalTransform), With<ViewportCamera>>,
     mut ray_cast: MeshRayCast,
     objects: Query<(), (With<ObjectId>, Without<Ground>)>,
-    face_meshes: Query<&ChildOf, With<crate::materials::MaterialFaceMesh>>,
+    (face_meshes, seen): (
+        Query<&ChildOf, With<crate::materials::MaterialFaceMesh>>,
+        Query<&ViewVisibility>,
+    ),
     mut walls: Query<WallItem>,
+    (mut holes, mut ghosts, lock): (
+        ResMut<openings::HolePreview>,
+        ResMut<Ghosts>,
+        Res<openings::SillLock>,
+    ),
 ) {
     let (window_id, window) = *window;
     let buttons = crate::selection::pointer_buttons(window_id, &mut position, events.read());
@@ -432,7 +444,10 @@ fn opening_tool(
             let slot = drag.target.slot;
             let mut next = drag.start;
             next.at = snap(drag.start.at + t - drag.grab.0);
-            next.sill = snap(drag.start.sill + y - drag.grab.1).max(0.0);
+            if lock.0.is_none() {
+                let want = drag.start.sill + y - drag.grab.1;
+                next.sill = frame.sill(want, next.tall(), grid, Some(slot));
+            }
             let mut candidate = wall.openings;
             candidate.0[slot] = next;
             let cuts = openings::resolve(&frame.frame, &candidate);
@@ -486,11 +501,32 @@ fn opening_tool(
         let settings = MeshRayCastSettings::default()
             .with_filter(&is_object)
             .always_early_exit();
+        let mut reach = f32::INFINITY;
         if let Some((entity, hit)) = ray_cast.cast_ray(ray, &settings).first() {
             let owner = face_meshes.get(*entity).map_or(*entity, ChildOf::parent);
+            reach = hit.distance;
             if walls.contains(owner) {
                 over = Some((owner, hit.point, hit.normal));
             }
+        }
+        // Through an opening the pointer is on that opening, not on what
+        // stands behind it.
+        for (entity, .., frame) in &walls {
+            if let Some((point, normal, distance)) = frame.and_then(|f| f.entry(ray))
+                && distance < reach
+                && seen.get(entity).is_ok_and(|v| v.get())
+            {
+                reach = distance;
+                over = Some((entity, point, normal));
+            }
+        }
+        // Over the hole the preview cut there is no wall to hit.
+        let frame = |e| walls.get(e).ok()?.3.cloned();
+        if let Some((wall, point, distance)) = holes.hit(ray, frame)
+            && distance < reach
+            && let Some(hole) = &holes.shown
+        {
+            over = Some((wall, point, hole.plane.1));
         }
     }
     let template = edit.template;
@@ -526,26 +562,53 @@ fn opening_tool(
             };
             let row = (opening.count.max(1) - 1) as f32 * opening.spacing;
             opening.at = snap(t - row * 0.5);
-            let cuts = openings::preview(&frame.frame, &opening);
-            for c in &cuts {
-                edit.outlines
-                    .push((openings::world_outline(&frame.frame, c), Mark::New));
-            }
+            opening.sill = frame.sill_at(y, opening.tall(), grid, *lock);
             let free = wall.openings.0.iter().any(|o| !o.enabled);
-            edit.readout = Some(if !free {
-                "This wall has all its opening rows: pick one to change it".into()
-            } else if cuts.is_empty() {
-                "No room here: move away from the ends, or make it smaller".into()
-            } else if (cuts.len() as u32) < opening.count.max(1) {
-                format!(
-                    "Click: add {} of the {} (the rest run off the wall)",
-                    cuts.len(),
-                    opening.count
-                )
+            let fitted = if free {
+                openings::try_fit(frame, &wall.openings, &opening)
             } else {
-                format!("Click: add  ·  {}", describe(&opening))
+                Err(openings::NoRoom::Full)
+            };
+            let cuts = match &fitted {
+                Ok(cuts) => {
+                    for c in cuts {
+                        edit.outlines
+                            .push((openings::world_outline(&frame.frame, c), Mark::New));
+                    }
+                    let panes: Vec<_> = cuts
+                        .iter()
+                        .map(|c| openings::pane(&frame.frame, c))
+                        .collect();
+                    ghosts.show_made("opening", Fit::Ready, &panes, default(), || {
+                        openings::sheets(&panes)
+                    });
+                    holes.want = Some(openings::Hole {
+                        wall: entity,
+                        opening,
+                        plane,
+                    });
+                    cuts.len()
+                }
+                Err(_) => {
+                    let outline = openings::loose_outline(&frame.frame, &opening, plane, (t, y));
+                    let sheet = [outline];
+                    ghosts.show_made("opening", Fit::Blocked, &sheet, default(), || {
+                        openings::sheets(&sheet)
+                    });
+                    let [outline] = sheet;
+                    edit.outlines.push((outline, Mark::Blocked));
+                    0
+                }
+            };
+            edit.readout = Some(match fitted {
+                Err(why) => format!("{}  {}", Fit::Blocked.sign(), why.label()),
+                Ok(_) if (cuts as u32) < opening.count.max(1) => format!(
+                    "Click: add {cuts} of the {} (the rest run off the wall)",
+                    opening.count
+                ),
+                Ok(_) => format!("Click: add  ·  {}", describe(&opening)),
             });
-            if free && !cuts.is_empty() {
+            if cuts > 0 {
                 let target = OpeningRef {
                     entity,
                     id: *id,
@@ -634,8 +697,154 @@ fn draw_outlines(edit: Res<OpeningEdit>, tool: Res<EditorTool>, mut gizmos: Gizm
         let color = match mark {
             Mark::Picked => Color::srgb(1.0, 0.62, 0.2),
             Mark::Hover => Color::srgb(1.0, 0.85, 0.35),
-            Mark::New => Color::srgba(1.0, 1.0, 1.0, 0.85),
+            Mark::New => Color::srgb(0.62, 0.8, 1.0),
+            Mark::Blocked => Color::srgb(1.0, 0.45, 0.38),
         };
         gizmos.linestrip(points.iter().copied().chain(points.first().copied()), color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{WallAssets, WallEdit, WallLines, WallRebuilds, rebuild_walls};
+    use super::*;
+    use bevy::camera::{
+        CameraProjection, ComputedCameraValues, RenderTargetInfo, primitives::MeshAabb as _,
+        visibility::ViewVisibility,
+    };
+
+    /// Pointing at a wall cuts it for the eye only: the wall's data stays,
+    /// the hole does not flicker while the pointer is over it, and it closes
+    /// when the pointer leaves.
+    #[test]
+    fn pointing_shows_the_hole_without_cutting_the_wall() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<EguiWantsInput>()
+            .init_resource::<Ghosts>()
+            .init_resource::<Snapping>()
+            .init_resource::<History>()
+            .init_resource::<OpeningEdit>()
+            .init_resource::<openings::HolePreview>()
+            .init_resource::<openings::SillLock>()
+            .init_resource::<WallLines>()
+            .init_resource::<WallRebuilds>()
+            .init_resource::<WallEdit>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
+            .insert_resource(WallAssets {
+                pane: default(),
+                material: default(),
+                detail: default(),
+            })
+            .insert_resource(EditorTool::Opening)
+            .insert_resource(ViewportRegion(Some(URect::new(0, 0, 800, 600))))
+            .add_message::<HistoryRequest>()
+            .add_message::<bevy::window::WindowEvent>()
+            .add_systems(Update, opening_tool)
+            .add_systems(PostUpdate, rebuild_walls);
+        let mut window = Window {
+            resolution: (800, 600).into(),
+            ..default()
+        };
+        window.set_cursor_position(Some(Vec2::new(400., 300.)));
+        app.world_mut().spawn((window, PrimaryWindow));
+        let view = Transform::from_xyz(4., 1.6, 8.).looking_at(Vec3::new(4., 1.6, 0.), Vec3::Y);
+        app.world_mut().spawn((
+            Camera {
+                computed: ComputedCameraValues {
+                    clip_from_view: PerspectiveProjection {
+                        aspect_ratio: 4. / 3.,
+                        ..default()
+                    }
+                    .get_clip_from_view(),
+                    target_info: Some(RenderTargetInfo {
+                        physical_size: UVec2::new(800, 600),
+                        scale_factor: 1.,
+                    }),
+                    ..default()
+                },
+                ..default()
+            },
+            GlobalTransform::from(view),
+            ViewportCamera,
+        ));
+        let wall = Wall {
+            level: 0,
+            start: Vec2::ZERO,
+            end: Vec2::X * 8.,
+            thickness: 0.25,
+            height: 3.,
+            elevation: 0.,
+            ..default()
+        };
+        let entity = app
+            .world_mut()
+            .spawn((ObjectId(1), wall, Transform::default()))
+            .id();
+        let step = |app: &mut App| {
+            app.world_mut().resource_mut::<Ghosts>().forget();
+            app.update();
+            let w = app.world_mut();
+            let mesh = w.get::<Mesh3d>(entity).unwrap().0.clone();
+            let bounds = w.resource::<Assets<Mesh>>().get(&mesh).unwrap();
+            let bounds = bounds.get_aabb().unwrap();
+            w.entity_mut(entity).insert((
+                bounds,
+                InheritedVisibility::VISIBLE,
+                ViewVisibility::VISIBLE,
+            ));
+        };
+        let holes = |app: &App| {
+            let frame = app.world().get::<OpeningFrame>(entity).unwrap();
+            frame.cuts.len()
+        };
+        let data = |app: &App| *app.world().get::<Wall>(entity).unwrap();
+        step(&mut app);
+        assert_eq!(holes(&app), 0);
+        for _ in 0..4 {
+            step(&mut app);
+            assert_eq!(
+                holes(&app),
+                1,
+                "{:?}",
+                app.world().resource::<OpeningEdit>().readout
+            );
+            let ghosts = app.world().resource::<Ghosts>();
+            assert_eq!(ghosts.shown("opening"), Some((Fit::Ready, 1)));
+            assert_eq!(data(&app), wall);
+        }
+        // Too tall for the wall: told why, and no hole.
+        app.world_mut()
+            .resource_mut::<OpeningEdit>()
+            .template
+            .height = 9.;
+        for _ in 0..3 {
+            step(&mut app);
+        }
+        assert_eq!(holes(&app), 0);
+        let ghosts = app.world().resource::<Ghosts>();
+        assert_eq!(ghosts.shown("opening"), Some((Fit::Blocked, 1)));
+        let words = app.world().resource::<OpeningEdit>().readout.clone();
+        assert!(words.unwrap().contains("Taller than this wall"));
+        app.world_mut()
+            .resource_mut::<OpeningEdit>()
+            .template
+            .height = 1.4;
+        step(&mut app);
+        assert_eq!(holes(&app), 1);
+        // Away from the wall it closes again.
+        app.world_mut()
+            .query::<&mut Window>()
+            .single_mut(app.world_mut())
+            .unwrap()
+            .set_cursor_position(Some(Vec2::new(5., 5.)));
+        step(&mut app);
+        step(&mut app);
+        assert_eq!(holes(&app), 0);
+        assert_eq!(data(&app), wall);
     }
 }

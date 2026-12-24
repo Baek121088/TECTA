@@ -18,6 +18,7 @@ use super::{
     design::{self, Action, Desk},
 };
 use crate::camera::{ViewportCamera, ViewportRegion};
+use crate::ghost::{Fit, GhostStage, Ghosts};
 use crate::history::{Change, History, HistoryRequest, ObjectSnapshot, Transaction};
 use crate::scene::{Ground, ObjectId, ObjectIds};
 use crate::snapping::{self, Snapping};
@@ -45,7 +46,8 @@ impl Plugin for MassToolPlugin {
                 PostUpdate,
                 draw_guides
                     .after(super::rebuild)
-                    .after(crate::walls::rebuild_walls),
+                    .after(crate::walls::rebuild_walls)
+                    .before(GhostStage),
             );
     }
 }
@@ -65,8 +67,6 @@ pub enum MassShape {
     Stair,
     /// A spiral stair: from its centre out to its edge.
     Spiral,
-    /// An ornament, of the kind set in [`MassDefaults::ornament`].
-    Ornament,
 }
 
 /// What dragging a face does.
@@ -101,22 +101,22 @@ impl MassOp {
     pub fn label(self) -> &'static str {
         match self {
             Self::PushPull => "Push/Pull",
-            Self::Extrude => "Extrude",
-            Self::Inset => "Inset",
-            Self::Taper => "Taper",
-            Self::Bevel => "Bevel",
-            Self::LoopCut => "Loop cut",
+            Self::Extrude => "Grow",
+            Self::Inset => "Inner frame",
+            Self::Taper => "Narrow",
+            Self::Bevel => "Round edge",
+            Self::LoopCut => "Cut across",
         }
     }
 
     fn verb(self) -> &'static str {
         match self {
             Self::PushPull => "Push/pull face",
-            Self::Extrude => "Extrude face",
-            Self::Inset => "Inset face",
-            Self::Taper => "Taper face",
-            Self::Bevel => "Bevel edge",
-            Self::LoopCut => "Loop cut",
+            Self::Extrude => "Grow face",
+            Self::Inset => "Inner frame",
+            Self::Taper => "Narrow face",
+            Self::Bevel => "Round edge",
+            Self::LoopCut => "Cut across",
         }
     }
 
@@ -151,10 +151,6 @@ pub struct MassDefaults {
     pub cuts: u32,
     /// Settings of new stairs; their rise fits the storey.
     pub stair: crate::stairs::Stair,
-    /// Settings of the next ornament.
-    pub ornament: crate::ornament::Ornament,
-    /// Its height above the level's floor.
-    pub lift: f32,
 }
 
 impl Default for MassDefaults {
@@ -172,8 +168,6 @@ impl Default for MassDefaults {
             segments: 1,
             cuts: 1,
             stair: crate::stairs::Stair::default(),
-            ornament: crate::ornament::OrnamentKind::Vault.part(),
-            lift: 4.0,
         }
     }
 }
@@ -302,7 +296,7 @@ impl MassDefaults {
                     (start, points)
                 })
             }
-            MassShape::Stair | MassShape::Spiral | MassShape::Ornament => None,
+            MassShape::Stair | MassShape::Spiral => None,
         }
     }
 }
@@ -342,27 +336,39 @@ impl WallFace {
     }
 }
 
-fn set_panels(
-    commands: &mut Commands,
-    history: Option<&mut History>,
-    face: WallFace,
-    op: MassOp,
-    before: &WallPanels,
-    after: WallPanels,
-) {
-    if let Some(history) = history
-        && before != &after
-    {
-        history.record(Transaction::new(
-            op.verb(),
-            vec![Change::WallPanels {
-                id: face.id,
-                before: before.clone(),
-                after: after.clone(),
-            }],
-        ));
+/// What letting go, or a click, would make.
+#[derive(Clone, Debug, PartialEq)]
+enum Sketch {
+    Prism(Vec2, Vec<Vec2>, f32),
+    Stair(Vec2, f32, crate::stairs::Stair),
+}
+
+impl Sketch {
+    fn mesh(&self) -> Mesh {
+        let mass = match self {
+            Self::Prism(_, footprint, height) => Mass::extruded(0, footprint, *height),
+            Self::Stair(.., stair) => stair.build(0),
+        };
+        super::build(&mass).0
     }
-    commands.entity(face.entity).insert(after);
+
+    /// Where it goes, over a floor at `elevation`.
+    fn place(&self, elevation: f32) -> Transform {
+        match self {
+            Self::Prism(c, ..) => Transform::from_xyz(c.x, elevation, c.y),
+            Self::Stair(p, turn, _) => {
+                Transform::from_xyz(p.x, elevation, p.y).with_rotation(Quat::from_rotation_y(*turn))
+            }
+        }
+    }
+
+    /// What its mesh is made from: its shape, not its place.
+    fn shape(&self) -> Self {
+        match self.clone() {
+            Self::Prism(_, footprint, height) => Self::Prism(Vec2::ZERO, footprint, height),
+            Self::Stair(.., stair) => Self::Stair(Vec2::ZERO, 0.0, stair),
+        }
+    }
 }
 
 /// A face the tool works on: of a mass, or of a wall.
@@ -377,6 +383,8 @@ pub struct MassEdit {
     pub hover: Option<Target>,
     /// The face typed amounts apply to.
     pub picked: Option<Target>,
+    /// More faces that move with it.
+    pub more: Vec<Target>,
     /// Live measure of the drag, or a note on the hovered face.
     pub readout: Option<String>,
     /// A typed operation from the bar, for the picked face.
@@ -391,7 +399,7 @@ pub struct MassEdit {
     ground: Option<Vec2>,
     draw: Option<Vec2>,
     end: Option<Vec2>,
-    sketch: Option<(Vec2, Vec<Vec2>)>,
+    sketch: Option<Sketch>,
     drag: Option<Drag>,
 }
 
@@ -400,13 +408,47 @@ impl MassEdit {
     pub fn busy(&self) -> bool {
         self.drag.is_some() || self.draw.is_some()
     }
+
+    /// Every picked face, the last one first.
+    pub fn faces(&self) -> impl Iterator<Item = Target> + '_ {
+        self.picked.into_iter().chain(self.more.iter().copied())
+    }
+
+    fn has(&self, target: Target) -> bool {
+        self.faces().any(|t| t.same(target))
+    }
+
+    /// Takes a face in or out of those picked.
+    fn flip(&mut self, target: Target) {
+        if self.picked.is_some_and(|t| t.same(target)) {
+            self.picked = self.more.pop();
+        } else if let Some(i) = self.more.iter().position(|t| t.same(target)) {
+            self.more.remove(i);
+        } else {
+            self.more.extend(self.picked.replace(target));
+        }
+    }
+}
+
+impl Target {
+    /// Whether both are the same face: a panel of a wall whichever part of
+    /// it the pointer was on.
+    fn same(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Wall(a), Self::Wall(b)) if a.panel.is_some() => {
+                a.entity == b.entity && a.panel == b.panel
+            }
+            _ => self == other,
+        }
+    }
 }
 
 enum Gesture {
-    /// A mass face, from the mass as it was at the press. `scale` is world
+    /// Faces of a mass, from the mass as it was at the press. `scale` is world
     /// meters per local meter along the normal.
     Face {
-        face: FaceRef,
+        entity: Entity,
+        faces: Vec<usize>,
         before: Mass,
         scale: f32,
     },
@@ -419,18 +461,19 @@ enum Gesture {
         /// Whether the edge takes a bevel at all (flat edges don't).
         bevels: bool,
     },
-    /// A wall's height, thickness or length, through the wall edit session
-    /// so connected walls follow.
-    Wall { face: WallFace, before: Wall },
+    /// The height, thickness or length of walls, through the wall edit
+    /// session so connected walls follow.
+    Wall { of: Vec<(WallFace, Wall)> },
     Panel {
         face: WallFace,
-        index: usize,
+        recipe: Recipe,
         before: WallPanels,
+        after: WallPanels,
         solid: Mass,
-        last: f32,
     },
     /// A new mass growing out of a wall face.
     Grow {
+        from: Entity,
         growth: Growth,
         level: u64,
         id: ObjectId,
@@ -439,8 +482,56 @@ enum Gesture {
     },
 }
 
+impl Gesture {
+    fn is_of(&self, wanted: Entity) -> bool {
+        match self {
+            Self::Face { entity, .. } => *entity == wanted,
+            Self::Edge { edge, .. } => edge.face.entity == wanted,
+            Self::Wall { of } => of.iter().any(|(f, _)| f.entity == wanted),
+            Self::Panel { face, .. } => face.entity == wanted,
+            Self::Grow { from, .. } => *from == wanted,
+        }
+    }
+}
+
+/// The panels of one wall that an operation takes, and the wall's ends.
+#[derive(Clone)]
+struct Recipe {
+    panels: Vec<usize>,
+    ends: Vec<usize>,
+}
+
+impl Recipe {
+    fn edits(&self, op: MassOp, amount: f32) -> Vec<PanelEdit> {
+        match (op, &self.panels[..]) {
+            (MassOp::PushPull | MassOp::Extrude, [_, _, ..]) => vec![PanelEdit::Together(
+                self.panels.clone(),
+                self.ends.clone(),
+                amount,
+            )],
+            (_, panels) => panels
+                .iter()
+                .filter_map(|&f| PanelEdit::face(op, f, amount))
+                .collect(),
+        }
+    }
+
+    /// The edits, and how much of the amount every one of them takes.
+    fn applied(&self, op: MassOp, amount: f32, solid: &Mass) -> (Vec<PanelEdit>, f32) {
+        let mut solid = solid.clone();
+        let edits = self.edits(op, amount);
+        let least = edits
+            .iter()
+            .map(|e| e.apply(&mut solid))
+            .reduce(|a, b| if b.abs() < a.abs() { b } else { a })
+            .unwrap_or(0.0);
+        (if least == 0.0 { Vec::new() } else { edits }, least)
+    }
+}
+
 struct Drag {
-    gesture: Gesture,
+    /// One for every object that takes part.
+    gestures: Vec<Gesture>,
     op: MassOp,
     /// World point and unit direction the face moves along.
     origin: Vec3,
@@ -454,14 +545,30 @@ struct Drag {
     moved: bool,
 }
 
-fn apply(mass: &mut Mass, face: usize, op: MassOp, amount: f32) -> f32 {
-    match op {
-        MassOp::PushPull => mass.push_pull(face, amount),
-        MassOp::Extrude => mass.extrude(face, amount),
-        MassOp::Inset => mass.inset(face, amount),
-        MassOp::Taper => mass.taper(face, amount),
-        MassOp::Bevel | MassOp::LoopCut => 0.0,
+/// Applies an operation to faces of a mass; returns the amount that every one
+/// of them took. Faces that are pushed or drawn out together and meet stay
+/// joined.
+fn apply(
+    mass: &mut Mass,
+    faces: &[usize],
+    op: MassOp,
+    amount: f32,
+    world: &GlobalTransform,
+) -> f32 {
+    if faces.len() > 1 && matches!(op, MassOp::PushPull | MassOp::Extrude) {
+        return mass.draw_together(faces, &[], amount);
     }
+    faces
+        .iter()
+        .map(|&face| match op {
+            MassOp::PushPull => mass.push_pull(face, amount),
+            MassOp::Extrude => mass.extrude(face, amount),
+            MassOp::Inset => mass.inset_world(face, amount, world),
+            MassOp::Taper => mass.taper(face, amount),
+            MassOp::Bevel | MassOp::LoopCut => 0.0,
+        })
+        .reduce(|a, b| if b.abs() < a.abs() { b } else { a })
+        .unwrap_or(0.0)
 }
 
 /// Applies an edge operation; returns the bevel width applied (local), or
@@ -561,15 +668,15 @@ fn wall_note(op: MassOp, wall: &Wall, part: WallPart) -> String {
             None => "A curved wall's ends don't stretch".to_owned(),
         },
         MassOp::Extrude => match part {
-            WallPart::Bottom => "Extrude from the top or a side".to_owned(),
+            WallPart::Bottom => "Grow from the top or a side".to_owned(),
             WallPart::Left | WallPart::Right if wall.is_curved() => {
-                "A curved side can't extrude; extrude the top".to_owned()
+                "A curved side can't grow; use the top".to_owned()
             }
             _ => "Drag to grow a new part".to_owned(),
         },
-        MassOp::Inset | MassOp::LoopCut => "Choose a straight wall with unbroken faces".into(),
-        MassOp::Taper => "Taper needs a mass face".into(),
-        MassOp::Bevel => "Use Edge (B) to bevel a wall".into(),
+        MassOp::Inset | MassOp::LoopCut => "Choose a wall without openings or rounded edges".into(),
+        MassOp::Taper => "Narrow needs the face of a block".into(),
+        MassOp::Bevel => "Use Edge (B) to round a wall's edges".into(),
     }
 }
 
@@ -580,33 +687,387 @@ fn abandon(
     wall_edit: &mut WallEdit,
     commands: &mut Commands,
 ) {
-    match drag.gesture {
-        Gesture::Face { face, before, .. }
-        | Gesture::Edge {
-            edge: EdgePick { face, .. },
-            before,
-            ..
-        } => {
-            if let Ok((_, mut mass, ..)) = masses.get_mut(face.entity) {
-                if *mass != before {
-                    *mass = before;
+    for gesture in drag.gestures {
+        match gesture {
+            Gesture::Face { entity, before, .. }
+            | Gesture::Edge {
+                edge:
+                    EdgePick {
+                        face: FaceRef { entity, .. },
+                        ..
+                    },
+                before,
+                ..
+            } => {
+                if let Ok((_, mut mass, ..)) = masses.get_mut(entity) {
+                    if *mass != before {
+                        *mass = before;
+                    }
+                }
+            }
+            Gesture::Wall { .. } => wall_edit.cancel(),
+            Gesture::Panel {
+                face,
+                before,
+                after,
+                ..
+            } => {
+                if after != before {
+                    commands.entity(face.entity).insert(before);
+                }
+            }
+            Gesture::Grow {
+                entity: Some(entity),
+                ..
+            } => commands.entity(entity).despawn(),
+            Gesture::Grow { .. } => {}
+        }
+    }
+}
+
+/// What an operation on `targets` changes: those of one object together, that
+/// of the first target first. Faces that cannot take part are left out.
+fn gather(
+    targets: impl Iterator<Item = Target>,
+    op: MassOp,
+    masses: &Query<MassItem>,
+    walls: &Query<WallItem>,
+    surfaces: &Query<(&WallSurface, Option<&WallPanels>)>,
+    ids: &mut ObjectIds,
+) -> Vec<Gesture> {
+    let mut out: Vec<Gesture> = Vec::new();
+    for target in targets {
+        match target {
+            Target::Mass(face) => {
+                let known = out.iter_mut().find_map(|g| match g {
+                    Gesture::Face { entity, faces, .. } if *entity == face.entity => Some(faces),
+                    _ => None,
+                });
+                if let Some(faces) = known {
+                    faces.push(face.face);
+                } else if let Ok((_, mass, world, _)) = masses.get(face.entity) {
+                    out.push(Gesture::Face {
+                        entity: face.entity,
+                        faces: vec![face.face],
+                        before: mass.clone(),
+                        scale: world
+                            .affine()
+                            .transform_vector3(mass.normal(face.face))
+                            .length()
+                            .max(1e-4),
+                    });
+                }
+            }
+            Target::Wall(face) => {
+                if let Ok((surface, edits)) = surfaces.get(face.entity)
+                    && let Some(panel) = face.panel_for(op, surface)
+                {
+                    let known = out.iter_mut().find_map(|g| match g {
+                        Gesture::Panel {
+                            face: f, recipe, ..
+                        } if f.entity == face.entity => Some(recipe),
+                        _ => None,
+                    });
+                    if let Some(recipe) = known {
+                        recipe.panels.push(panel);
+                        continue;
+                    }
+                    let before = edits.cloned().unwrap_or_default();
+                    out.push(Gesture::Panel {
+                        face,
+                        recipe: Recipe {
+                            panels: vec![panel],
+                            ends: surface.end_faces(),
+                        },
+                        after: before.clone(),
+                        before,
+                        solid: surface.solid.clone(),
+                    });
+                    continue;
+                }
+                let Ok((_, _, wall)) = walls.get(face.entity) else {
+                    continue;
+                };
+                match op {
+                    MassOp::PushPull if face.part.measure(wall).is_some() => {
+                        let of = out.iter_mut().find_map(|g| match g {
+                            Gesture::Wall { of } => Some(of),
+                            _ => None,
+                        });
+                        match of {
+                            None => out.push(Gesture::Wall {
+                                of: vec![(face, *wall)],
+                            }),
+                            // One session holds the walls of one level, and
+                            // each of them once.
+                            Some(of)
+                                if of[0].1.level == wall.level
+                                    && of.iter().all(|(f, _)| f.id != face.id) =>
+                            {
+                                of.push((face, *wall));
+                            }
+                            Some(_) => {}
+                        }
+                    }
+                    MassOp::Extrude => {
+                        if let Some((growth, level)) = wall_growth(walls, face) {
+                            out.push(Gesture::Grow {
+                                from: face.entity,
+                                growth,
+                                level,
+                                id: ids.next(),
+                                entity: None,
+                                made: None,
+                            });
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
-        Gesture::Wall { .. } => wall_edit.cancel(),
-        Gesture::Panel {
-            face, before, last, ..
+    }
+    out
+}
+
+/// Opens the wall edit session that a gesture on walls needs, or drops the
+/// gesture while another edit has it.
+fn open_walls(gestures: &mut Vec<Gesture>, wall_edit: &mut WallEdit, walls: &Query<WallItem>) {
+    let busy = wall_edit.is_open();
+    gestures.retain(|g| {
+        let Gesture::Wall { of } = g else {
+            return true;
+        };
+        if !busy {
+            wall_edit.begin(level_walls(walls, of[0].1.level));
+        }
+        !busy
+    });
+}
+
+/// Shows a gesture at an amount in metres, or the factor of a taper. Returns
+/// how much of it was applied and the words for it.
+fn show(
+    gesture: &mut Gesture,
+    op: MassOp,
+    amount: f32,
+    masses: &mut Query<MassItem>,
+    wall_edit: &mut WallEdit,
+    commands: &mut Commands,
+) -> Option<(f32, String)> {
+    match gesture {
+        Gesture::Face {
+            entity,
+            faces,
+            before,
+            scale,
         } => {
-            if last != 0. {
-                commands.entity(face.entity).insert(before);
+            let (_, mut mass, world, _) = masses.get_mut(*entity).ok()?;
+            let mut after = before.clone();
+            let (applied, text) = match op {
+                MassOp::Taper if (amount - 1.0).abs() < 1e-4 => (amount, "Size 1.00×".to_owned()),
+                MassOp::Taper => {
+                    let applied = apply(&mut after, faces, op, amount, world);
+                    (applied, format!("Size {applied:.2}×"))
+                }
+                MassOp::Inset => {
+                    let applied = apply(&mut after, faces, op, amount, world);
+                    (applied, format!("Inner frame {applied:.3} m"))
+                }
+                _ => {
+                    let applied = apply(&mut after, faces, op, amount / *scale, world) * *scale;
+                    (applied, format!("{applied:+.3} m"))
+                }
+            };
+            if after != *before {
+                after.free();
             }
+            if *mass != after {
+                *mass = after;
+            }
+            Some((applied, text))
+        }
+        Gesture::Panel {
+            face,
+            recipe,
+            before,
+            solid,
+            after,
+        } => {
+            let (edits, applied) = recipe.applied(op, amount, solid);
+            let mut next = before.clone();
+            next.0.extend(edits);
+            if next != *after {
+                commands.entity(face.entity).insert(next.clone());
+                *after = next;
+            }
+            Some((applied, format!("{} {applied:.3} m", op.label())))
+        }
+        Gesture::Wall { of } => {
+            let mut out = None;
+            for (face, before) in of {
+                let Some(after) = pushed(before, face.part, amount) else {
+                    continue;
+                };
+                wall_edit.set(face.id, after);
+                if let (Some((name, now)), Some((_, was))) =
+                    (face.part.measure(&after), face.part.measure(before))
+                    && out.is_none()
+                {
+                    out = Some((now - was, format!("{name} {now:.3} m")));
+                }
+            }
+            out
         }
         Gesture::Grow {
-            entity: Some(entity),
+            growth,
+            level,
+            id,
+            entity,
+            made,
             ..
-        } => commands.entity(entity).despawn(),
-        Gesture::Grow { .. } => {}
+        } => {
+            *made = growth.mass(*level, amount);
+            match (&*made, *entity) {
+                (Some((transform, mass, _)), Some(e)) => {
+                    commands.entity(e).insert((mass.clone(), *transform));
+                }
+                (Some((transform, mass, _)), None) => {
+                    *entity = Some(
+                        commands
+                            .spawn((part_name(*id), *id, mass.clone(), *transform))
+                            .id(),
+                    );
+                }
+                (None, Some(e)) => {
+                    commands.entity(e).despawn();
+                    *entity = None;
+                }
+                (None, None) => {}
+            }
+            let applied = amount.max(0.0);
+            Some((applied, format!("Grow {applied:.3} m")))
+        }
+        Gesture::Edge { .. } => None,
     }
+}
+
+/// Puts what gestures have shown in the history, as one step.
+fn record(
+    gestures: Vec<Gesture>,
+    op: MassOp,
+    masses: &Query<MassItem>,
+    wall_edit: &mut WallEdit,
+    history: &mut History,
+    edit: &mut MassEdit,
+) {
+    let mut label = op.verb();
+    let mut changes = Vec::new();
+    let mut grown = Vec::new();
+    for gesture in gestures {
+        match gesture {
+            Gesture::Face { entity, before, .. } => {
+                if let Ok((id, mass, ..)) = masses.get(entity)
+                    && *mass != before
+                {
+                    changes.push(Change::Mass {
+                        id: *id,
+                        before,
+                        after: mass.clone(),
+                    });
+                }
+            }
+            Gesture::Panel {
+                face,
+                before,
+                after,
+                ..
+            } => {
+                if after != before {
+                    changes.push(Change::WallPanels {
+                        id: face.id,
+                        before,
+                        after,
+                    });
+                }
+            }
+            Gesture::Wall { .. } => {
+                label = "Push/pull wall";
+                changes.extend(wall_edit.finish());
+            }
+            Gesture::Grow {
+                id,
+                entity: Some(entity),
+                made: Some((transform, mass, cap)),
+                ..
+            } => {
+                label = "Grow from wall";
+                changes.push(Change::Create(vec![ObjectSnapshot {
+                    id,
+                    name: Some(part_name(id)),
+                    transform,
+                    mass: Some(mass),
+                    ..default()
+                }]));
+                grown.push(Target::Mass(FaceRef { entity, face: cap }));
+            }
+            Gesture::Grow { .. } | Gesture::Edge { .. } => {}
+        }
+    }
+    if !grown.is_empty() {
+        edit.picked = grown.pop();
+        edit.more = grown;
+    }
+    if !changes.is_empty() {
+        history.record(Transaction::new(label, changes));
+    }
+}
+
+/// The faces in a row with `target`, across the edge nearest to `at`: round
+/// the object, and on over the walls that join.
+fn round(
+    target: Target,
+    at: Vec3,
+    masses: &Query<MassItem>,
+    walls: &[(Entity, ObjectId, &WallSurface)],
+) -> Vec<Target> {
+    let found = match target {
+        Target::Mass(face) => masses
+            .get(face.entity)
+            .ok()
+            .and_then(|(_, mass, world, _)| {
+                let local = world.affine().inverse().transform_point3(at);
+                let (a, b, _) = mass.nearest_edge(face.face, local)?;
+                let ring = mass.edge_ring(a, b)?;
+                let of = |f| {
+                    Target::Mass(FaceRef {
+                        entity: face.entity,
+                        face: f,
+                    })
+                };
+                Some(ring.faces.into_iter().map(of).collect::<Vec<_>>())
+            }),
+        Target::Wall(face) => face.panel.and_then(|panel| {
+            let (.., own) = walls.iter().find(|(e, ..)| *e == face.entity)?;
+            let (a, b, _) = own.solid.nearest_edge(panel, own.flat(at))?;
+            let all: Vec<_> = walls.iter().map(|(e, _, s)| (*e, *s)).collect();
+            let plan = super::panels::trace(face.entity, a, b, &[], &all)?;
+            let mut out = Vec::new();
+            for (entity, a, b) in plan.targets {
+                let (_, id, surface) = walls.iter().find(|(e, ..)| *e == entity)?;
+                let ring = surface.solid.edge_ring(a, b)?;
+                for f in ring.faces.into_iter().filter(|&f| !surface.covered(f)) {
+                    out.push(Target::Wall(WallFace {
+                        entity,
+                        id: *id,
+                        part: surface.part(f),
+                        panel: Some(f),
+                    }));
+                }
+            }
+            Some(out)
+        }),
+    };
+    found.filter(|f| !f.is_empty()).unwrap_or(vec![target])
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -628,11 +1089,12 @@ fn mass_tool(
         Query<(&WallSurface, Option<&WallPanels>)>,
         Query<&InheritedVisibility, With<Wall>>,
     ),
-    (snapping, mut history, mut ids, mut history_requests): (
+    (snapping, mut history, mut ids, mut history_requests, mut ghosts): (
         Res<Snapping>,
         ResMut<History>,
         ResMut<ObjectIds>,
         MessageReader<HistoryRequest>,
+        ResMut<Ghosts>,
     ),
     (window, mut events, mut position, mut desk): (
         Single<(Entity, &Window), With<PrimaryWindow>>,
@@ -642,7 +1104,10 @@ fn mass_tool(
     ),
     camera: Single<(&Camera, &GlobalTransform), With<ViewportCamera>>,
     mut ray_cast: MeshRayCast,
-    objects: Query<(), (With<ObjectId>, Without<Ground>)>,
+    (objects, wholes): (
+        Query<(), (With<ObjectId>, Without<Ground>)>,
+        crate::paint::Wholes,
+    ),
     mut masses: Query<MassItem>,
 ) {
     let (window_id, window) = *window;
@@ -668,9 +1133,10 @@ fn mass_tool(
     }
     // Undo/redo or a tool change ends any gesture and puts it back.
     let history_changed = history_requests.read().count() > 0;
-    if history_changed && matches!(edit.picked, Some(Target::Wall(_))) {
+    if history_changed && (!edit.more.is_empty() || matches!(edit.picked, Some(Target::Wall(_)))) {
         // A replay can give the same face number to a different panel.
         edit.picked = None;
+        edit.more.clear();
         edit.request = None;
     }
     if history_changed || tool.is_changed() || *tool != EditorTool::Mass {
@@ -689,15 +1155,16 @@ fn mass_tool(
     edit.sketch = None;
     if *tool != EditorTool::Mass {
         edit.picked = None;
+        edit.more.clear();
         edit.request = None;
         desk.action = None;
         return;
     }
-    let still_there = match edit.picked {
-        Some(Target::Mass(face)) => masses
+    let there = |target: &Target| match *target {
+        Target::Mass(face) => masses
             .get(face.entity)
             .is_ok_and(|(_, mass, ..)| face.face < mass.faces.len()),
-        Some(Target::Wall(face)) => {
+        Target::Wall(face) => {
             walls.contains(face.entity)
                 && face.panel.is_none_or(|f| {
                     surfaces
@@ -705,10 +1172,10 @@ fn mass_tool(
                         .is_ok_and(|(s, _)| f < s.solid.faces.len())
                 })
         }
-        None => true,
     };
-    if !still_there {
-        edit.picked = None;
+    edit.more.retain(there);
+    if !edit.picked.as_ref().is_some_and(there) {
+        edit.picked = edit.more.pop();
     }
     if !typing && edit.drag.is_none() {
         if keys.just_pressed(KeyCode::KeyI) {
@@ -727,6 +1194,7 @@ fn mass_tool(
         } else if edit.draw.take().is_none() && edit.picked.take().is_none() {
             *tool = EditorTool::Select;
         }
+        edit.more.clear();
         return;
     }
 
@@ -804,14 +1272,14 @@ fn mass_tool(
         return;
     }
 
-    // A typed amount from the bar, applied to the picked face.
+    // A typed amount from the bar, applied to the picked faces.
     if let Some(op) = edit.request.take()
         && !defaults.inspect
         && let Some(target) = edit.picked
     {
         let amount = defaults.amount(op);
-        match target {
-            Target::Mass(face) if op.on_edges() => {
+        if op.on_edges() {
+            if let Target::Mass(face) = target {
                 if let Some(edge) = edit.picked_edge.clone().filter(|e| e.face == face)
                     && let Ok((id, mut mass, world, _)) = masses.get_mut(face.entity)
                 {
@@ -825,7 +1293,7 @@ fn mass_tool(
                     let applied =
                         apply_edge(&mut after, &edge, op, amount / scale, defaults.segments);
                     desk.note = if applied == 0.0 {
-                        "This edge can't take it: click an edge of the mass first".into()
+                        "This edge can't take it: click an edge of the block first".into()
                     } else if op == MassOp::Bevel && (applied * scale - amount).abs() > 1e-4 {
                         format!("Limited to {:.3}", applied * scale)
                     } else {
@@ -845,116 +1313,41 @@ fn mass_tool(
                         ));
                     }
                 } else {
-                    desk.note = "Click an edge of the mass first".into();
+                    desk.note = "Click an edge of the block first".into();
                 }
             }
-            Target::Mass(face) => {
-                if let Ok((id, mut mass, world, _)) = masses.get_mut(face.entity) {
-                    let before = mass.clone();
-                    let mut after = before.clone();
-                    let scale = if op == MassOp::Inset {
-                        1.
-                    } else {
-                        world
-                            .affine()
-                            .transform_vector3(mass.normal(face.face))
-                            .length()
-                            .max(1e-4)
-                    };
-                    let requested = if op == MassOp::Taper {
-                        amount
-                    } else {
-                        amount / scale
-                    };
-                    let applied = if op == MassOp::Inset {
-                        after.inset_world(face.face, requested, world)
-                    } else {
-                        apply(&mut after, face.face, op, requested)
-                    };
-                    desk.note = if (requested - applied).abs() > 1e-4 {
-                        format!(
-                            "Limited to {:.3}",
-                            if op == MassOp::Taper {
-                                applied
-                            } else {
-                                applied * scale
-                            }
-                        )
-                    } else {
-                        String::new()
-                    };
-                    if after != before {
-                        after.free();
-                        *mass = after.clone();
-                        history.record(Transaction::new(
-                            op.verb(),
-                            vec![Change::Mass {
-                                id: *id,
-                                before,
-                                after,
-                            }],
-                        ));
-                    }
+        } else {
+            let mut gestures = gather(edit.faces(), op, &masses, &walls, &surfaces, &mut ids);
+            open_walls(&mut gestures, &mut wall_edit, &walls);
+            let mut least = amount;
+            for gesture in &mut gestures {
+                let shown = show(
+                    gesture,
+                    op,
+                    amount,
+                    &mut masses,
+                    &mut wall_edit,
+                    &mut commands,
+                );
+                if let Some((applied, _)) = shown
+                    && applied.abs() < least.abs()
+                {
+                    least = applied;
                 }
             }
-            Target::Wall(face)
-                if surfaces
-                    .get(face.entity)
-                    .is_ok_and(|(s, _)| face.panel_for(op, s).is_some()) =>
-            {
-                let Ok((surface, edits)) = surfaces.get(face.entity) else {
-                    return;
-                };
-                let Some(action) = face.panel.and_then(|f| PanelEdit::face(op, f, amount)) else {
-                    return;
-                };
-                let applied = action.apply(&mut surface.solid.clone());
-                desk.note = if (applied - amount).abs() > 1e-4 {
-                    format!("Limited to {applied:.3} m")
-                } else {
-                    String::new()
-                };
-                if applied != 0. {
-                    let before = edits.cloned().unwrap_or_default();
-                    let mut after = before.clone();
-                    after.0.push(action);
-                    set_panels(&mut commands, Some(&mut history), face, op, &before, after);
-                }
-            }
-            Target::Wall(face) => match op {
-                MassOp::PushPull => {
-                    if let Ok((_, _, wall)) = walls.get(face.entity)
-                        && let Some(after) = pushed(wall, face.part, amount)
-                        && !wall_edit.is_open()
-                    {
-                        wall_edit.begin(level_walls(&walls, wall.level));
-                        wall_edit.set(face.id, after);
-                        history.record(Transaction::new("Push/pull wall", wall_edit.finish()));
-                    }
-                }
-                MassOp::Extrude => {
-                    if let Some((growth, level)) = wall_growth(&walls, face)
-                        && let Some((transform, mass, cap)) = growth.mass(level, amount)
-                    {
-                        let id = ids.next();
-                        let entity = commands
-                            .spawn((part_name(id), id, mass.clone(), transform))
-                            .id();
-                        history.record(Transaction::new(
-                            "Extrude from wall",
-                            vec![Change::Create(vec![ObjectSnapshot {
-                                id,
-                                name: Some(part_name(id)),
-                                transform,
-                                mass: Some(mass),
-                                ..default()
-                            }])],
-                        ));
-                        edit.picked = Some(Target::Mass(FaceRef { entity, face: cap }));
-                    }
-                }
-                MassOp::Inset | MassOp::Taper | MassOp::Bevel | MassOp::LoopCut => {}
-            },
+            desk.note = if (least - amount).abs() > 1e-4 {
+                format!("Limited to {least:.3}")
+            } else {
+                String::new()
+            };
+            record(
+                gestures,
+                op,
+                &masses,
+                &mut wall_edit,
+                &mut history,
+                &mut edit,
+            );
         }
     }
 
@@ -977,6 +1370,8 @@ fn mass_tool(
         if !drag.moved || !window.focused {
             if released || !window.focused {
                 abandon(drag, &mut masses, &mut wall_edit, &mut commands);
+                // A plain click on one of several leaves just that one.
+                edit.more.clear();
             } else {
                 edit.drag = Some(drag);
             }
@@ -988,222 +1383,119 @@ fn mass_tool(
         let radius = ray
             .and_then(|r| plane_radius(r, drag.origin, drag.axis))
             .unwrap_or(drag.start);
-        let mut moved = if drag.head_on {
+        let moved = if drag.head_on {
             -delta.y * drag.metres_per_pixel
         } else {
             along - drag.start
         };
-        let readout = match &mut drag.gesture {
-            Gesture::Face {
-                face,
-                before,
-                scale,
-            } => {
-                let Ok((id, mut mass, world, _)) = masses.get_mut(face.entity) else {
-                    return;
-                };
-                let mut after = before.clone();
-                let readout = match drag.op {
-                    MassOp::PushPull | MassOp::Extrude => {
-                        if let Some(step) = grid {
-                            moved = snapping::snap(moved, step);
-                        }
-                        let applied =
-                            apply(&mut after, face.face, drag.op, moved / *scale) * *scale;
-                        format!("{applied:+.3} m")
-                    }
-                    MassOp::Inset => {
-                        let mut t = delta.length() * drag.metres_per_pixel;
-                        if let Some(step) = grid {
-                            t = snapping::snap(t, step);
-                        }
-                        let applied = after.inset_world(face.face, t, world);
-                        format!("Inset {applied:.3} m")
-                    }
-                    MassOp::Taper => {
-                        let mut factor = if drag.start < drag.metres_per_pixel * 12. {
-                            1. - delta.y * 0.01
-                        } else {
-                            radius / drag.start
-                        };
-                        if !bypass {
-                            factor = snapping::snap(factor, 0.05);
-                        }
-                        if (factor - 1.0).abs() < 1e-4 {
-                            "Scale 1.00×".to_owned()
-                        } else {
-                            format!("Scale {:.2}×", after.taper(face.face, factor))
-                        }
-                    }
-                    // Edge operations drag as `Gesture::Edge`.
-                    MassOp::Bevel | MassOp::LoopCut => String::new(),
-                };
-                if after != *before {
-                    after.free();
-                }
-                if *mass != after {
-                    *mass = after;
-                }
-                if released && *mass != *before {
-                    history.record(Transaction::new(
-                        drag.op.verb(),
-                        vec![Change::Mass {
-                            id: *id,
-                            before: before.clone(),
-                            after: mass.clone(),
-                        }],
-                    ));
-                }
-                Some(readout)
-            }
+        if let [
             Gesture::Edge {
                 edge,
                 before,
                 scale,
                 bevels,
-            } => {
-                let Ok((id, mut mass, ..)) = masses.get_mut(edge.face.entity) else {
-                    return;
-                };
-                let mut width = delta.length() * drag.metres_per_pixel;
-                if let Some(step) = grid {
-                    width = snapping::snap(width, step.min(0.05));
-                }
-                let mut after = before.clone();
-                let applied =
-                    apply_edge(&mut after, edge, drag.op, width / *scale, defaults.segments)
-                        * *scale;
-                if after != *before {
-                    after.free();
-                }
-                if *mass != after {
-                    *mass = after;
-                }
-                if released && *mass != *before {
-                    history.record(Transaction::new(
-                        drag.op.verb(),
-                        vec![Change::Mass {
-                            id: *id,
-                            before: before.clone(),
-                            after: mass.clone(),
-                        }],
-                    ));
-                    // Its vertices are new now: pick the edge again to type.
-                    edit.picked_edge = None;
-                }
-                Some(if *bevels {
-                    format!("Bevel {:.3} m", applied.max(0.0))
+            },
+        ] = &mut drag.gestures[..]
+        {
+            let Ok((id, mut mass, ..)) = masses.get_mut(edge.face.entity) else {
+                return;
+            };
+            let mut width = delta.length() * drag.metres_per_pixel;
+            if let Some(step) = grid {
+                width = snapping::snap(width, step.min(0.05));
+            }
+            let mut after = before.clone();
+            let applied =
+                apply_edge(&mut after, edge, drag.op, width / *scale, defaults.segments) * *scale;
+            if after != *before {
+                after.free();
+            }
+            if *mass != after {
+                *mass = after;
+            }
+            if released && *mass != *before {
+                history.record(Transaction::new(
+                    drag.op.verb(),
+                    vec![Change::Mass {
+                        id: *id,
+                        before: before.clone(),
+                        after: mass.clone(),
+                    }],
+                ));
+                // Its vertices are new now: pick the edge again to type.
+                edit.picked_edge = None;
+            }
+            edit.readout = Some(if *bevels {
+                format!("Rounding {:.3} m", applied.max(0.0))
+            } else {
+                "This edge can't be rounded (flat, or too short)".to_owned()
+            });
+            if !released {
+                edit.drag = Some(drag);
+            }
+            return;
+        }
+        // The face under the pointer tells how far; the others go as far.
+        let snap = |v: f32, step: Option<f32>| step.map_or(v, |s| snapping::snap(v, s));
+        let fine = grid.map(|step| step.min(0.05));
+        let amount = match (&drag.gestures[..], drag.op) {
+            (_, MassOp::Taper) => {
+                let factor = if drag.start < drag.metres_per_pixel * 12. {
+                    1. - delta.y * 0.01
                 } else {
-                    "This edge can't bevel (flat, or too short)".to_owned()
-                })
-            }
-            Gesture::Panel {
-                face,
-                index,
-                before,
-                solid,
-                last,
-            } => {
-                let mut amount = if drag.op == MassOp::Inset {
-                    delta.length() * drag.metres_per_pixel
+                    radius / drag.start
+                };
+                if bypass {
+                    factor
                 } else {
-                    moved
+                    snapping::snap(factor, 0.05)
+                }
+            }
+            ([Gesture::Panel { .. }, ..], MassOp::Inset) => {
+                snap(delta.length() * drag.metres_per_pixel, fine)
+            }
+            (_, MassOp::Inset) => snap(delta.length() * drag.metres_per_pixel, grid),
+            ([Gesture::Panel { .. }, ..], _) => snap(moved, fine),
+            ([Gesture::Wall { of }, ..], _) => {
+                let (face, before) = &of[0];
+                let value = face.part.measure(before).map_or(0.0, |m| m.1);
+                // Thickness in finer steps than the plan grid.
+                let step = match face.part {
+                    WallPart::Left | WallPart::Right => fine,
+                    _ => grid,
                 };
-                if let Some(step) = grid {
-                    amount = snapping::snap(amount, step.min(0.05));
-                }
-                let Some(action) = PanelEdit::face(drag.op, *index, amount) else {
-                    return;
-                };
-                let applied = action.apply(&mut solid.clone());
-                if applied != *last || (released && applied != 0.) {
-                    let mut after = before.clone();
-                    if applied != 0. {
-                        after.0.push(action);
-                    }
-                    set_panels(
-                        &mut commands,
-                        released.then_some(&mut *history),
-                        *face,
-                        drag.op,
-                        before,
-                        after,
-                    );
-                    *last = applied;
-                }
-                Some(format!("{} {applied:.3} m", drag.op.label()))
+                snap(value + moved, step) - value
             }
-            Gesture::Wall { face, before } => {
-                let mut readout = None;
-                if let Some((name, value)) = face.part.measure(before) {
-                    let mut target = value + moved;
-                    if let Some(step) = grid {
-                        // Thickness in finer steps than the plan grid.
-                        let step = match face.part {
-                            WallPart::Left | WallPart::Right => step.min(0.05),
-                            _ => step,
-                        };
-                        target = snapping::snap(target, step);
-                    }
-                    if let Some(after) = pushed(before, face.part, target - value) {
-                        wall_edit.set(face.id, after);
-                        let now = face.part.measure(&after).map_or(target, |m| m.1);
-                        readout = Some(format!("{name} {now:.3} m"));
-                    }
-                }
-                if released {
-                    history.record(Transaction::new("Push/pull wall", wall_edit.finish()));
-                }
-                readout
-            }
-            Gesture::Grow {
-                growth,
-                level,
-                id,
-                entity,
-                made,
-            } => {
-                if let Some(step) = grid {
-                    moved = snapping::snap(moved, step);
-                }
-                *made = growth.mass(*level, moved);
-                match (&*made, *entity) {
-                    (Some((transform, mass, _)), Some(e)) => {
-                        commands.entity(e).insert((mass.clone(), *transform));
-                    }
-                    (Some((transform, mass, _)), None) => {
-                        *entity = Some(
-                            commands
-                                .spawn((part_name(*id), *id, mass.clone(), *transform))
-                                .id(),
-                        );
-                    }
-                    (None, Some(e)) => {
-                        commands.entity(e).despawn();
-                        *entity = None;
-                    }
-                    (None, None) => {}
-                }
-                if released && let (Some((transform, mass, cap)), Some(e)) = (made.clone(), *entity)
-                {
-                    history.record(Transaction::new(
-                        "Extrude from wall",
-                        vec![Change::Create(vec![ObjectSnapshot {
-                            id: *id,
-                            name: Some(part_name(*id)),
-                            transform,
-                            mass: Some(mass),
-                            ..default()
-                        }])],
-                    ));
-                    edit.picked = Some(Target::Mass(FaceRef {
-                        entity: e,
-                        face: cap,
-                    }));
-                }
-                Some(format!("Extrude {:.3} m", moved.max(0.0)))
-            }
+            _ => snap(moved, grid),
         };
+        let mut readout = None;
+        for gesture in &mut drag.gestures {
+            let shown = show(
+                gesture,
+                drag.op,
+                amount,
+                &mut masses,
+                &mut wall_edit,
+                &mut commands,
+            );
+            readout = readout.or(shown.map(|s| s.1));
+        }
+        let faces = 1 + edit.more.len();
+        if faces > 1
+            && let Some(text) = &mut readout
+        {
+            text.push_str(&format!("  ·  {faces} faces"));
+        }
+        if released {
+            record(
+                std::mem::take(&mut drag.gestures),
+                drag.op,
+                &masses,
+                &mut wall_edit,
+                &mut history,
+                &mut edit,
+            );
+        }
         edit.readout = readout;
         if !released {
             edit.drag = Some(drag);
@@ -1221,15 +1513,20 @@ fn mass_tool(
 
     // The nearest object under the cursor: a mass face or a wall face.
     let mut nearest = f32::INFINITY;
+    let mut touched = None;
     if let Some(ray) = pointing {
-        let is_object = |entity| objects.contains(entity);
+        let is_object = |entity| objects.contains(wholes.of(entity));
         let settings = MeshRayCastSettings::default()
             .with_filter(&is_object)
             .always_early_exit();
         if let Some((entity, hit)) = ray_cast.cast_ray(ray, &settings).first() {
+            // The faces of a painted object are in several meshes.
+            let (entity, triangle) = wholes.hit(*entity, hit);
+            let entity = &entity;
             nearest = hit.distance;
+            touched = Some(hit.point);
             if let Ok((_, mass, world, Some(cache))) = masses.get(*entity) {
-                if let Some(face) = hit.triangle_index.and_then(|t| cache.face_of(t))
+                if let Some(face) = triangle.and_then(|t| cache.face_of(t))
                     && face < mass.faces.len()
                 {
                     let face = FaceRef {
@@ -1252,9 +1549,9 @@ fn mass_tool(
                             .flatten();
                         if edit.draw.is_none() {
                             edit.readout = Some(match defaults.op {
-                                MassOp::Bevel => "Drag to bevel this edge".to_owned(),
+                                MassOp::Bevel => "Drag to round this edge".to_owned(),
                                 _ if ring.is_none() => {
-                                    "Loop cuts run across four-sided faces".to_owned()
+                                    "Cuts run across four-sided faces".to_owned()
                                 }
                                 _ if defaults.cuts > 1 => format!("Click: {} cuts", defaults.cuts),
                                 _ => format!("Click to cut  ·  {:.3} m", cuts[0] * length),
@@ -1275,8 +1572,8 @@ fn mass_tool(
             } else if let Ok((_, id, wall)) = walls.get(*entity) {
                 let (part, axis) = classify(wall, hit.point, hit.normal);
                 let panel = surfaces.get(*entity).ok().and_then(|(s, _)| {
-                    let f = *s.triangles.get(hit.triangle_index?)? as usize;
-                    Some((f, &s.solid))
+                    let f = *s.triangles.get(triangle?)? as usize;
+                    Some((f, s))
                 });
                 let face = WallFace {
                     entity: *entity,
@@ -1285,14 +1582,18 @@ fn mass_tool(
                     panel: panel.map(|(f, _)| f),
                 };
                 edit.hover = Some(Target::Wall(face));
-                edit.wall_hit = Some((hit.point, panel.map_or(axis, |(f, m)| m.normal(f))));
+                edit.wall_hit = Some((
+                    hit.point,
+                    panel.map_or(axis, |(f, s)| s.outward(f, hit.point)),
+                ));
                 if edit.draw.is_none() {
                     let mut note = wall_note(defaults.op, wall, part);
-                    if let Some((f, m)) = panel {
+                    if let Some((f, s)) = panel {
+                        let m = &s.solid;
                         if defaults.inspect {
                             note = format!("Wall face {}  ·  {:.3} m²", f + 1, face_area(m, f));
                         } else if defaults.op == MassOp::LoopCut {
-                            if let Some((a, b, at)) = m.nearest_edge(f, hit.point) {
+                            if let Some((a, b, at)) = m.nearest_edge(f, s.flat(hit.point)) {
                                 let length =
                                     m.vertices[a as usize].distance(m.vertices[b as usize]);
                                 let cuts = defaults.cut_fractions(at, length, grid);
@@ -1311,7 +1612,7 @@ fn mass_tool(
                                     super::panels::trace(*entity, a, b, &cuts, &candidates);
                                 let count = edit.wall_loop.as_ref().map_or(0, |p| p.targets.len());
                                 note = if count == 0 {
-                                    "Choose a continuous quad strip".into()
+                                    "Choose faces with four sides in a row".into()
                                 } else if count > 1 {
                                     format!("{} walls  ·  Cuts {}", count, cuts.len())
                                 } else if cuts.len() > 1 {
@@ -1330,7 +1631,8 @@ fn mass_tool(
                                 });
                             }
                         } else if defaults.op == MassOp::Inset {
-                            note = "Drag to inset or click to enter width".into();
+                            note =
+                                "Drag to draw an inner frame, or click and type its width".into();
                         } else if surfaces
                             .get(*entity)
                             .is_ok_and(|(s, _)| face.panel_for(defaults.op, s).is_some())
@@ -1354,6 +1656,37 @@ fn mass_tool(
         }
     }
 
+    // Shift takes one more face in, or out; Alt all that carry on from it.
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+    if (shift || alt)
+        && mouse.just_pressed(MouseButton::Left)
+        && edit.draw.is_none()
+        && let (Some(target), Some(at)) = (edit.hover, touched)
+    {
+        edit.picked_edge = None;
+        if !alt {
+            edit.flip(target);
+            return;
+        }
+        if !shift {
+            edit.picked = None;
+            edit.more.clear();
+        }
+        let shown: Vec<_> = walls
+            .iter()
+            .filter(|(e, ..)| visibility.get(*e).is_ok_and(|v| v.get()))
+            .filter_map(|(e, id, _)| Some((e, *id, surfaces.get(e).ok()?.0)))
+            .collect();
+        for face in round(target, at, &masses, &shown) {
+            if !edit.has(face) {
+                let last = edit.picked.replace(face);
+                edit.more.extend(last);
+            }
+        }
+        return;
+    }
+
     if defaults.inspect && edit.draw.is_none() {
         if let Some(Target::Mass(f)) = edit.hover
             && let Ok((_, m, t, _)) = masses.get(f.entity)
@@ -1372,6 +1705,7 @@ fn mass_tool(
         }
         if pointing.is_some() && mouse.just_pressed(MouseButton::Left) {
             edit.picked = edit.hover;
+            edit.more.clear();
         }
         return;
     }
@@ -1390,12 +1724,7 @@ fn mass_tool(
                 free,
             );
             let rotation = Quat::from_rotation_y(turn);
-            let outline = stair
-                .well(f32::NEG_INFINITY)
-                .into_iter()
-                .map(|p| (rotation * Vec3::new(p.x, 0.0, p.y)).xz())
-                .collect();
-            edit.sketch = Some((foot, outline));
+            edit.sketch = Some(Sketch::Stair(foot, turn, stair));
             edit.readout = Some(match stair.kind {
                 crate::stairs::StairKind::Straight => format!(
                     "{} steps  ·  rise {:.3}  ·  tread {:.3}  ·  run {:.2} m",
@@ -1415,6 +1744,7 @@ fn mass_tool(
                 return;
             }
             edit.draw = None;
+            ghosts.settle("mass");
             let mass = stair.build(floor.level);
             let id = ids.next();
             let kind = match stair.kind {
@@ -1440,51 +1770,6 @@ fn mass_tool(
             ));
             return;
         }
-        if defaults.shape == MassShape::Ornament {
-            let free = snapping::bypass_held(&keys);
-            let end = edit.end.unwrap_or(start);
-            let (foot, turn, part) = defaults.ornament.drawn(start, end, free);
-            let rotation = Quat::from_rotation_y(turn);
-            let (outline, _) = part.footprint();
-            edit.readout = Some(match part.kind() {
-                crate::ornament::OrnamentKind::Buttress => {
-                    format!("Span {:.2} m", start.distance(end))
-                }
-                _ => {
-                    let half = outline.iter().fold(Vec2::ZERO, |m, p| m.max(p.abs()));
-                    format!("{:.2} × {:.2} m", half.x * 2.0, half.y * 2.0)
-                }
-            });
-            let outline = outline
-                .into_iter()
-                .map(|p| (rotation * Vec3::new(p.x, 0.0, p.y)).xz())
-                .collect();
-            edit.sketch = Some((foot, outline));
-            if mouse.pressed(MouseButton::Left) {
-                return;
-            }
-            edit.draw = None;
-            let mass = part.build(floor.level);
-            let id = ids.next();
-            let name = Name::new(format!("{} {}", part.kind().label(), id.0));
-            let transform = Transform::from_xyz(foot.x, floor.elevation + defaults.lift, foot.y)
-                .with_rotation(rotation);
-            let entity = commands
-                .spawn((name.clone(), id, mass.clone(), transform))
-                .id();
-            edit.picked = Some(Target::Mass(FaceRef { entity, face: 0 }));
-            history.record(Transaction::new(
-                format!("Draw {}", part.kind().label().to_lowercase()),
-                vec![Change::Create(vec![ObjectSnapshot {
-                    id,
-                    name: Some(name),
-                    transform,
-                    mass: Some(mass),
-                    ..default()
-                }])],
-            ));
-            return;
-        }
         let square = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
         let sketch = edit.end.and_then(|end| defaults.sketch(start, end, square));
         edit.readout = sketch.as_ref().map(|(_, points)| match defaults.shape {
@@ -1497,7 +1782,9 @@ fn mass_tool(
             }
             _ => String::new(),
         });
-        edit.sketch = sketch.clone();
+        edit.sketch = sketch
+            .clone()
+            .map(|(centre, points)| Sketch::Prism(centre, points, defaults.height));
         if mouse.pressed(MouseButton::Left) {
             return;
         }
@@ -1505,6 +1792,7 @@ fn mass_tool(
         let Some((centre, footprint)) = sketch else {
             return;
         };
+        ghosts.settle("mass");
         let mass = Mass::extruded(floor.level, &footprint, defaults.height);
         let id = ids.next();
         let kind = match defaults.shape {
@@ -1533,6 +1821,17 @@ fn mass_tool(
     let Some(ray) = pointing else {
         return;
     };
+    // What a click here would place, before it.
+    if let (Some(p), None) = (edit.ground, edit.hover) {
+        let free = snapping::bypass_held(&keys);
+        edit.sketch = match defaults.shape {
+            MassShape::Stair | MassShape::Spiral => {
+                let (foot, turn, stair) = defaults.stair_from(p, p, levels.current().height, free);
+                Some(Sketch::Stair(foot, turn, stair))
+            }
+            MassShape::Block | MassShape::Prism => None,
+        };
+    }
     if !mouse.just_pressed(MouseButton::Left) {
         return;
     }
@@ -1547,6 +1846,28 @@ fn mass_tool(
             (Some(a), Some(b)) => 1. / a.distance(b).max(0.01),
             _ => 0.01,
         }
+    };
+    // One of several picked faces moves them all.
+    let along = match edit.hover {
+        Some(target) if !op.on_edges() && edit.has(target) => {
+            let others: Vec<Target> = edit.faces().filter(|t| !t.same(target)).collect();
+            edit.more.clone_from(&others);
+            others
+        }
+        _ => {
+            edit.more.clear();
+            Vec::new()
+        }
+    };
+    let gestures = |target: Target, ids: &mut ObjectIds, masses: &Query<MassItem>| {
+        gather(
+            std::iter::once(target).chain(along.iter().copied()),
+            op,
+            masses,
+            &walls,
+            &surfaces,
+            ids,
+        )
     };
     match edit.hover {
         Some(Target::Mass(target)) if op.on_edges() => {
@@ -1579,7 +1900,7 @@ fn mass_tool(
                     desk.note = if mass.edge_ring(edge.a, edge.b).is_some() {
                         "Too near a corner to cut there".into()
                     } else {
-                        "Loop cuts run across four-sided faces".into()
+                        "Cuts run across four-sided faces".into()
                     };
                 }
                 return;
@@ -1592,12 +1913,12 @@ fn mass_tool(
                 metres_per_pixel: sensitivity(mid),
                 head_on: false,
                 moved: false,
-                gesture: Gesture::Edge {
+                gestures: vec![Gesture::Edge {
                     bevels: mass.clone().bevel(edge.a, edge.b, 1.0, 1) > 0.0,
                     edge,
                     before: mass.clone(),
                     scale: mean_scale(transform),
-                },
+                }],
                 op,
                 origin: mid,
                 axis: Vec3::Y,
@@ -1611,9 +1932,8 @@ fn mass_tool(
             edit.picked_edge = None;
             let centre = mass.centroid(target.face);
             let origin = transform.transform_point(centre);
-            let along = transform.transform_point(centre + mass.normal(target.face)) - origin;
-            let scale = along.length().max(1e-4);
-            let axis = along / scale;
+            let out = transform.transform_point(centre + mass.normal(target.face)) - origin;
+            let axis = out / out.length().max(1e-4);
             let start = match op {
                 MassOp::PushPull | MassOp::Extrude => axis_param(ray, origin, axis).or(Some(0.)),
                 MassOp::Inset | MassOp::Taper => plane_radius(ray, origin, axis),
@@ -1626,10 +1946,10 @@ fn mass_tool(
                     metres_per_pixel: sensitivity(origin),
                     head_on: ray.direction.dot(axis).abs() > 0.98,
                     moved: false,
-                    gesture: Gesture::Face {
-                        face: target,
-                        before: mass.clone(),
-                        scale,
+                    gestures: {
+                        let mut found = gestures(Target::Mass(target), &mut ids, &masses);
+                        open_walls(&mut found, &mut wall_edit, &walls);
+                        found
                     },
                     op,
                     origin,
@@ -1639,13 +1959,12 @@ fn mass_tool(
             }
         }
         Some(Target::Wall(face)) => {
-            let (Ok((_, _, wall)), Some((origin, axis))) = (walls.get(face.entity), edit.wall_hit)
-            else {
+            let Some((origin, axis)) = edit.wall_hit else {
                 return;
             };
             edit.picked = Some(Target::Wall(face));
             edit.picked_edge = None;
-            if let Ok((surface, edits)) = surfaces.get(face.entity) {
+            if surfaces.contains(face.entity) {
                 if op == MassOp::LoopCut {
                     let Some(edge) = edit.edge.take() else { return };
                     let Some(plan) = edit.wall_loop.take() else {
@@ -1685,56 +2004,23 @@ fn mass_tool(
                     edit.hover = None;
                     return;
                 }
-                if let Some(index) = face.panel_for(op, surface) {
-                    edit.drag = Some(Drag {
-                        press,
-                        metres_per_pixel: sensitivity(origin),
-                        head_on: ray.direction.dot(axis).abs() > 0.98,
-                        moved: false,
-                        op,
-                        origin,
-                        axis,
-                        start: axis_param(ray, origin, axis).unwrap_or(0.),
-                        gesture: Gesture::Panel {
-                            face,
-                            index,
-                            before: edits.cloned().unwrap_or_default(),
-                            solid: surface.solid.clone(),
-                            last: 0.,
-                        },
-                    });
-                    return;
-                }
             }
             let start = axis_param(ray, origin, axis).unwrap_or(0.);
-            let gesture = match op {
-                MassOp::PushPull if face.part.measure(wall).is_some() && !wall_edit.is_open() => {
-                    wall_edit.begin(level_walls(&walls, wall.level));
-                    Gesture::Wall {
-                        face,
-                        before: *wall,
-                    }
+            let mut found = gestures(Target::Wall(face), &mut ids, &masses);
+            open_walls(&mut found, &mut wall_edit, &walls);
+            // What was pressed itself cannot take this.
+            if !found.first().is_some_and(|g| g.is_of(face.entity)) {
+                if found.iter().any(|g| matches!(g, Gesture::Wall { .. })) {
+                    wall_edit.cancel();
                 }
-                MassOp::Extrude => {
-                    let Some((growth, level)) = wall_growth(&walls, face) else {
-                        return;
-                    };
-                    Gesture::Grow {
-                        growth,
-                        level,
-                        id: ids.next(),
-                        entity: None,
-                        made: None,
-                    }
-                }
-                _ => return,
-            };
+                return;
+            }
             edit.drag = Some(Drag {
                 press,
                 metres_per_pixel: sensitivity(origin),
                 head_on: ray.direction.dot(axis).abs() > 0.98,
                 moved: false,
-                gesture,
+                gestures: found,
                 op,
                 origin,
                 axis,
@@ -1776,9 +2062,9 @@ fn face_outline(
         Target::Wall(face) => {
             if let Some(f) = face.panel
                 && let Ok((_, s, _)) = surfaces.get(face.entity)
-                && let Some(ring) = s.solid.faces.get(f)
+                && f < s.solid.faces.len()
             {
-                return ring.iter().map(|&i| s.solid.vertices[i as usize]).collect();
+                return s.outline(f);
             }
             walls
                 .get(face.entity)
@@ -1800,7 +2086,7 @@ fn draw_guides(
     masses: Query<(&Mass, &GlobalTransform, &InheritedVisibility, &MassMesh)>,
     walls: Query<&Wall>,
     surfaces: Query<(Entity, &WallSurface, &InheritedVisibility)>,
-    levels: Res<crate::levels::Levels>,
+    mut ghosts: ResMut<Ghosts>,
 ) {
     if *tool != EditorTool::Mass {
         return;
@@ -1825,28 +2111,27 @@ fn draw_guides(
         }
         // Avoid drawing a dark line at exactly the same depth as a face
         // highlight. Only the two highlighted loops need this check.
-        let highlighted = [edit.picked, edit.hover].map(|target| {
-            let Target::Wall(face) = target? else {
-                return None;
-            };
-            if face.entity != entity {
-                return None;
-            }
-            surface.solid.faces.get(face.panel?)
-        });
+        let highlighted: Vec<&Vec<u32>> = edit
+            .faces()
+            .chain(edit.hover)
+            .filter_map(|target| {
+                let Target::Wall(face) = target else {
+                    return None;
+                };
+                if face.entity != entity {
+                    return None;
+                }
+                surface.solid.faces.get(face.panel?)
+            })
+            .collect();
         for &(a, b) in &surface.edges {
             if highlighted
                 .iter()
-                .flatten()
                 .any(|ring| ring.contains(&a) && ring.contains(&b))
             {
                 continue;
             }
-            gizmos.line(
-                surface.solid.vertices[a as usize],
-                surface.solid.vertices[b as usize],
-                edge,
-            );
+            gizmos.linestrip(surface.line(a, b), edge);
         }
     }
     let mut outline = |target: Target, color: Color| {
@@ -1855,10 +2140,10 @@ fn draw_guides(
             gizmos.linestrip(points.iter().copied().chain(points.first().copied()), color);
         }
     };
-    if let Some(face) = edit.picked {
+    for face in edit.faces() {
         outline(face, PICKED);
     }
-    if let Some(face) = edit.hover.filter(|f| Some(*f) != edit.picked) {
+    if let Some(face) = edit.hover.filter(|f| !edit.has(*f)) {
         outline(face, Color::WHITE);
     }
     // The edge an edge operation would take, or where a loop cut would run.
@@ -1894,29 +2179,9 @@ fn draw_guides(
             }
         }
     }
-    if let Some((centre, footprint)) = &edit.sketch {
-        let ornament = defaults.shape == MassShape::Ornament;
-        let lift = if ornament { defaults.lift } else { 0.0 };
-        let (centre, base) = (*centre, floor.elevation + lift);
-        let at = move |p: Vec2, y: f32| Vec3::new(centre.x + p.x, base + y, centre.y + p.y);
-        let ring = |y: f32| {
-            footprint
-                .iter()
-                .chain(footprint.first())
-                .map(move |p| at(*p, y))
-        };
-        let height = if matches!(defaults.shape, MassShape::Stair | MassShape::Spiral) {
-            levels.current().height
-        } else if ornament {
-            defaults.ornament.footprint().1
-        } else {
-            defaults.height
-        };
-        gizmos.linestrip(ring(0.0), PICKED);
-        gizmos.linestrip(ring(height), PICKED);
-        for p in footprint {
-            gizmos.line(at(*p, 0.0), at(*p, height), PICKED);
-        }
+    if let Some(sketch) = &edit.sketch {
+        let at = sketch.place(floor.elevation);
+        ghosts.show_made("mass", Fit::Ready, &sketch.shape(), at, || sketch.mesh());
     } else if let (Some(p), None) = (edit.ground, edit.hover) {
         let c = Vec3::new(p.x, floor.elevation, p.y);
         gizmos.line(c - Vec3::X * 0.15, c + Vec3::X * 0.15, Color::WHITE);

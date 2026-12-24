@@ -94,9 +94,9 @@ impl LightKind {
 
     pub fn hint(self) -> &'static str {
         match self {
-            Self::Point => "Omnidirectional point light (Bevy PointLight)",
-            Self::Spot => "Directional cone light with inner/outer falloff (Bevy SpotLight)",
-            Self::Area => "Rectangular emissive panel + wide shadow-casting SpotLight",
+            Self::Point => "A bulb: light in every direction",
+            Self::Spot => "A spotlight: a cone of light with a soft edge",
+            Self::Area => "A glowing panel that lights a wide area",
         }
     }
 }
@@ -1184,6 +1184,7 @@ mod tests {
         assert!(!HdriEnvironment::default().enabled);
 
         let expected = [
+            (LookPreset::Morning, 9.3, 118.0, 1.0, true, 13.7, false),
             (LookPreset::Noon, 12.5, 160.0, 1.0, true, 15.0, false),
             (LookPreset::GoldenHour, 17.7, 250.0, 1.0, true, 13.6, false),
             (LookPreset::Overcast, 13.0, 180.0, 0.18, false, 12.6, false),

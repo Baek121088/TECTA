@@ -1,0 +1,163 @@
+# file	name	category	other words to find it by	floor, wall or ceiling	opening	made by	time
+oak-plank-door.glb	Arched Oak Door	Doors	medieval castle church plank iron strap stone arch	floor	door,1.14,2.36,0,0,0,0,0		Medieval
+castle-double-door.glb	Castle Double Door	Doors	medieval gothic wooden arched church old	floor	door,2.02,2.97,0,0,0,0,0	Tina, Poly Haven (CC0)	Medieval
+church-portal.glb	Church Portal	Doors	gothic cathedral double oak door pointed arch pinnacle iron entrance	floor	door,1.7,2.6,0,0,0,0,0		Medieval
+castle-gate.glb	Castle Gate	Doors	fortress big double oak iron studs wicket round arch keep stronghold	floor	door,2.4,2.9,0,0,0,0,0		Medieval
+portcullis.glb	Portcullis	Doors	castle gatehouse iron grid falling gate spikes chain	floor	door,2.0,2.7,0,0,0,0,0		Medieval
+stable-door.glb	Stable Half Door	Doors	farm barn split dutch horse timber frame rustic	floor	door,1.1,2.2,0,0,0,0,0		Medieval
+romanesque-door.glb	Round-Arched Stone Doorway	Doors	romanesque norman zigzag chevron church monastery oak	floor	door,1.2,2.45,0,0,0,0,0		Medieval
+front-door-georgian.glb	Georgian Front Door	Doors	front entrance panel fanlight classic blue	floor	door,1.12,2.72,0,0,0,0,0		Classic
+shop-door.glb	Steel Shop Door	Doors	storefront black glass cafe transom	floor	door,1.06,2.8,0,0,0,0,0		Classic
+craftsman-door.glb	Craftsman Door with Sidelights	Doors	porch green oak american sidelight	floor	door,1.95,2.25,0,0,0,0,0		Classic
+carriage-doors.glb	Carriage House Doors	Doors	garage barn double cross brace iron black	floor	door,2.7,2.35,0,0,0,0,0		Classic
+factory-double-door.glb	Factory Double Door	Doors	steel metal industrial warehouse	floor	door,1.6,2.2,0,0,0,0,0	James Ray Cock, Poly Haven (CC0)	Classic
+factory-door.glb	Factory Door with Vent	Doors	steel metal industrial service back	floor	door,1.06,2.2,0,0,0,0,0	James Ray Cock, Poly Haven (CC0)	Classic
+factory-roller-door.glb	Factory Roller Door	Doors	garage shutter industrial loading bay	floor	door,3.1,2.63,0,0,0,0,0	James Ray Cock, Poly Haven (CC0)	Classic
+porte-cochere.glb	Grand Coach Doorway	Doors	paris porte cochere double carved oak lion knocker arch town house big	floor	door,2.4,3.4,0,0,0,0,0		Classic
+art-nouveau-door.glb	Art Nouveau Door	Doors	jugendstil brussels curved whiplash iron coloured glass poppies 1900	floor	door,1.2,2.7,0,0,0,0,0		Classic
+victorian-door.glb	Victorian Door with Stained Glass	Doors	terrace edwardian porch coloured leaded glass sidelights numbers brass	floor	door,1.6,2.75,0,0,0,0,0		Classic
+station-doors.glb	Railway Station Doors	Doors	double swing hall brass push plates arched fanlight public school bank	floor	door,2.0,2.9,0,0,0,0,0		Classic
+double-door-glazed.glb	Glazed Double Doors	Doors	entrance teak glass brass modern hotel	floor	door,1.9,2.45,0,0,0,0,0		Modern
+pivot-door.glb	Slatted Pivot Door	Doors	modern timber wide entrance sidelight steel pull	floor	door,1.75,2.7,0,0,0,0,0		Modern
+roller-shutter-door.glb	Roller Shutter for a Door	Doors	shop closed security metal	wall		MP, Poly Haven (CC0)	Modern
+steel-portal-entrance.glb	Steel Portal Entrance	Doors	modern pivot door walnut slats bronze pull led canopy villa front entrance	floor	door,2.1,2.6,0,0,0,0,0		Modern
+steel-glass-door.glb	Black Steel Glass Door	Doors	loft crittall style slim double doors grid industrial	floor	door,1.7,2.5,0,0,0,0,0		Modern
+patio-slider.glb	Sliding Patio Doors	Doors	big glass slim aluminium terrace sliding wall villa	floor	door,3.2,2.4,0,0,0,0,0		Modern
+automatic-doors.glb	Automatic Shop Doors	Doors	sliding glass entrance supermarket office sensor lobby	floor	door,2.8,2.6,0,0,0,0,0		Modern
+revolving-door.glb	Revolving Door	Doors	hotel office lobby glass drum round steel	floor	door,2.4,2.8,0,0,0,0,0		Modern
+garage-door.glb	Sectional Garage Door	Doors	overhead panel modern anthracite windows drive car	floor	door,2.6,2.2,0,0,0,0,0		Modern
+arched-window.glb	Arched Window with Keystone	Windows	round head stone classical palace	floor	window,1.14,2.15,0.7,0,0,0,0		Medieval
+gothic-twin-window.glb	Gothic Twin Window	Windows	church tracery pointed quatrefoil stone leaded cathedral	floor	window,1.3,2.4,0.8,0,0,0,0		Medieval
+gothic-lancet.glb	Slim Pointed Window	Windows	church chapel lancet narrow stone leaded tower	floor	window,0.6,1.7,1.0,0,0,0,0		Medieval
+arrow-slit.glb	Arrow Slit	Windows	castle loophole cross tower defence narrow	floor	window,0.5,1.5,0.9,0,0,0,0		Medieval
+leaded-casement.glb	Oak Window with Leaded Panes	Windows	tudor cottage timber casement diamond half timbered	floor	window,1.3,1.15,1.0,0,0,0,0		Medieval
+timber-oriel.glb	Timber Bay on Brackets	Windows	oriel jetty half timbered tudor leaded carved upper floor	floor	window,1.7,1.7,0.7,0,0,0,0		Medieval
+mullion-window.glb	Stone Window with Cross	Windows	cross window manor castle mullion transom leaded hood	floor	window,1.2,1.7,0.8,0,0,0,0		Medieval
+barred-window.glb	Barred Window with Shutter	Windows	dungeon cellar small iron bars wood shutter cottage	floor	window,0.7,0.8,1.3,0,0,0,0		Medieval
+stained-glass-window.glb	Stained Glass Window	Windows	church donor knight pointed gothic coloured glass lead cathedral	floor	window,0.9,2.4,0.9,0,0,0,0		Medieval
+angel-roundel.glb	Round Stained Glass Window	Windows	angel church rose circle stone coloured glass lead medieval	floor	window,1.3,1.3,1.4,0,0,0,0		Medieval
+sash-window.glb	Six-over-Six Sash Window	Windows	classic georgian timber white sliding	floor	window,1.1,1.75,0.85,0,0,0,0		Classic
+shutter-window.glb	Window with Louvred Shutters	Windows	provence mediterranean blue shutter casement	floor	window,1.1,1.45,0.9,0,0,0,0		Classic
+round-window.glb	Round Stone Window	Windows	oculus circular attic gable porthole	floor	window,1.0,1.0,1.4,0,0,0,0		Classic
+bay-window.glb	Timber Bay Window	Windows	victorian projecting box oriel lead roof	floor	window,2.0,1.8,0.6,0,0,0,0		Classic
+factory-window-wide.glb	Wide Factory Window	Windows	industrial concrete sill grid	floor	window,2.0,1.565,0.9,0,0,0,0	James Ray Cock, Poly Haven (CC0)	Classic
+factory-window.glb	Factory Window	Windows	industrial concrete sill grid	floor	window,1.35,1.565,0.9,0,0,0,0	James Ray Cock, Poly Haven (CC0)	Classic
+factory-window-narrow.glb	Narrow Factory Window	Windows	industrial concrete sill grid	floor	window,0.69,1.565,0.9,0,0,0,0	James Ray Cock, Poly Haven (CC0)	Classic
+factory-window-tall.glb	Tall Factory Window	Windows	industrial loft hall grid	floor	window,1.346,3.0,0.3,0,0,0,0	James Ray Cock, Poly Haven (CC0)	Classic
+haussmann-window.glb	French Window with Iron Balcony	Windows	paris balconette wrought iron scroll stone surround cornice french doors	floor	window,1.3,2.3,0.12,0,0,0,0		Classic
+pediment-window.glb	Window with Pediment	Windows	neoclassical palazzo temple triangle stone balusters sash italian	floor	window,1.1,1.9,0.75,0,0,0,0		Classic
+zinc-dormer.glb	Zinc Roof Dormer	Windows	mansard paris attic roof window lucarne slate	floor			Classic
+oval-window.glb	Oval Window with Garland	Windows	oeil de boeuf ox eye baroque attic carved stone	floor	window,0.8,1.05,1.7,0,0,0,0		Classic
+shopfront-bay.glb	Bow Shop Window	Windows	georgian curved shopfront small panes tea room sweet shop dickens	floor	window,2.2,1.75,0.65,0,0,0,0		Classic
+palladian-window.glb	Three-Part Arched Window	Windows	venetian serliana palladio classical columns stair hall stone	floor	window,2.4,2.3,0.6,0,0,0,0		Classic
+steel-grid-window.glb	Black Steel Grid Window	Windows	industrial loft factory modern crittall	floor	window,2.1,2.25,0.45,0,0,0,0		Modern
+roller-shutter-wide.glb	Wide Roller Shutter	Windows	shop closed security metal	wall		MP, Poly Haven (CC0)	Modern
+roller-shutter.glb	Roller Shutter	Windows	shop closed security metal	wall		MP, Poly Haven (CC0)	Modern
+box-window.glb	Projecting Box Window	Windows	modern bay frame corten steel seat cube reading	floor	window,1.6,1.5,0.7,0,0,0,0		Modern
+fin-window.glb	Tall Window with Timber Fins	Windows	slot vertical slats screen privacy narrow modern cedar	floor	window,1.0,2.4,0.2,0,0,0,0		Modern
+blind-window.glb	Window with Outside Blinds	Windows	venetian external sun shade aluminium slats modern office	floor	window,1.8,1.5,0.8,0,0,0,0		Modern
+perforated-shutter.glb	Perforated Sliding Shutter	Windows	metal screen panel copper pattern sun privacy modern facade	floor	window,1.4,1.9,0.3,0,0,0,0		Modern
+roof-skylight.glb	Roof Skylight	Windows	rooflight pitched attic loft glass tilt daylight	floor			Modern
+glass-french-balcony.glb	Glass Balcony Window	Windows	juliet balustrade full height french modern apartment	floor	window,1.6,2.3,0.05,0,0,0,0		Modern
+inn-sign.glb	Inn Sign with Crown	Signs	tavern pub crown gilt hanging board iron arm	wall			Medieval
+blacksmith-sign.glb	Blacksmith Sign	Signs	horseshoe hammer anvil forge guild iron craft	wall			Medieval
+baker-sign.glb	Gilded Pretzel Sign	Signs	bakery bread bretzel gold guild hanging	wall			Medieval
+stone-arms.glb	Stone Coat of Arms	Signs	heraldry shield lion cross relief crest castle knight	wall			Medieval
+hanging-sign.glb	Hanging Bakery Sign	Signs	bracket wrought iron scroll projecting pub shop	wall			Classic
+shop-fascia.glb	Shop Fascia Sign	Signs	storefront board gilt letters cornice cafe name	wall			Classic
+barber-pole.glb	Barber Pole	Signs	striped red white blue glass classic spinning	wall			Classic
+menu-board.glb	Pavement Menu Board	Signs	a-board chalkboard cafe street sandwich	floor			Classic
+blank-chalkboard.glb	Blank Chalkboard Stand	Signs	a-board cafe pavement menu	floor		ParzivalCG, Poly Haven (CC0)	Classic
+street-name-plate.glb	Enamel Street Name Plate	Signs	rue road name blue white paris street enamel	wall			Classic
+station-clock.glb	Double-Sided Station Clock	Signs	railway platform wall bracket iron roman numerals time	wall			Classic
+locksmith-key.glb	Giant Key Sign	Signs	locksmith gilt key hanging trade shop golden	wall			Classic
+optician-sign.glb	Optician Spectacles Sign	Signs	glasses eyes shop round hanging gilt blue	wall			Classic
+advertising-column.glb	Advertising Column	Signs	litfass morris paris poster kiosk theatre dome round	floor			Classic
+cafe-sign.glb	Oval Enamel Cafe Sign	Signs	coffee bistro hanging bracket french oval iron	wall			Classic
+lightbox-sign.glb	Vertical Hotel Lightbox	Signs	blade projecting illuminated neon glow city night	wall			Modern
+house-number.glb	Enamel House Number	Signs	plaque address 24 blue plate	wall			Modern
+led-letters.glb	Lit Shop Letters	Signs	store sign illuminated channel letters rail atelier modern shop	wall			Modern
+neon-open.glb	Neon Open Sign	Signs	bar cafe glowing tube pink blue window night	wall			Modern
+round-blade-sign.glb	Round Light Box Sign	Signs	projecting circle illuminated coffee cup shop modern	wall			Modern
+iron-gate.glb	Wrought Iron Gate	Railings	fence garden drive entrance estate spikes	floor		Josh Dean, Poly Haven (CC0)	Medieval
+battlements.glb	Battlements	Railings	castle crenellation parapet merlon wall top tower	floor			Medieval
+gallery-railing.glb	Carved Oak Railing	Railings	tudor gallery balcony timber turned cut baluster half timbered	floor			Medieval
+wattle-fence.glb	Woven Willow Fence	Railings	wattle hurdle garden village rustic branches	floor			Medieval
+palisade.glb	Sharpened Log Palisade	Railings	fort stockade stakes wall defence village wood	floor			Medieval
+iron-railing.glb	Scrolled Iron Railing	Railings	wrought balcony fence ornamental paris	floor			Classic
+stone-balustrade.glb	Stone Balustrade	Railings	classical baluster terrace roof parapet	floor			Classic
+bombe-balcony.glb	Curved Iron Balcony	Railings	bombe bulging bellied wrought iron stone slab baroque facade	wall			Classic
+garden-gate.glb	Garden Gate with Piers	Railings	villa wrought iron double gate stone piers balls park entrance	floor			Classic
+glass-railing.glb	Glass Balustrade	Railings	modern balcony terrace steel frameless	floor			Modern
+cable-railing.glb	Teak and Cable Railing	Railings	modern deck terrace steel wire	floor			Modern
+chain-link-fence.glb	Chain-link Fence	Railings	wire mesh yard industrial	floor		James Ray Cock, Amal Kumar, Poly Haven (CC0)	Modern
+flat-bar-balcony.glb	Black Steel Balcony	Railings	modern flat bar slim balcony apartment concrete slab	wall			Modern
+corten-balcony.glb	Rusty Steel Balcony	Railings	corten laser cut leaves pattern panel modern artistic	wall			Modern
+slat-fence.glb	Slatted Garden Fence	Railings	horizontal timber screen privacy modern steel posts	floor			Modern
+gabion-wall.glb	Stone-Filled Wire Wall	Railings	gabion rocks cage garden modern retaining	floor			Modern
+wall-torch.glb	Wall Torch	Lighting	castle fire flame iron basket hall dungeon	wall			Medieval
+fire-basket.glb	Iron Fire Basket	Lighting	brazier cresset castle yard flame coals standing	floor			Medieval
+horn-lantern.glb	Iron Lantern on an Arm	Lighting	medieval candle horn hanging street tavern	wall			Medieval
+wall-lantern.glb	Wrought Iron Wall Lantern	Lighting	lamp scroll classic street warm light	wall			Classic
+gooseneck-lamp.glb	Gooseneck Barn Lamp	Lighting	enamel shade industrial shop sign green	wall			Classic
+street-lamp.glb	Victorian Street Lamp	Lighting	lamp post gas lantern london classic	floor		Josh Dean, Poly Haven (CC0)	Classic
+street-lamp-bracket.glb	Victorian Bracket Lamp	Lighting	lantern gas london classic	wall		Josh Dean, Poly Haven (CC0)	Classic
+bulkhead-lamp.glb	Caged Bulkhead Lamp	Lighting	industrial ship cellar back door	wall		Kuutti Siitonen, Poly Haven (CC0)	Classic
+caged-sconce.glb	Caged Pipe Lamp	Lighting	industrial steampunk	wall		Ulan Cabanilla, Poly Haven (CC0)	Classic
+caged-sconce-double.glb	Double Caged Pipe Lamp	Lighting	industrial steampunk	wall		Ulan Cabanilla, Poly Haven (CC0)	Classic
+twin-lamp-post.glb	Two-Armed Street Lamp	Lighting	cast iron victorian lantern paris boulevard bridge double post	floor			Classic
+gas-wall-lamp.glb	Gas Lamp on a Scroll Arm	Lighting	victorian lantern alley london bracket iron	wall			Classic
+globe-lamp-trio.glb	Three-Globe Lamp Post	Lighting	candelabra opal globes theatre station square iron	floor			Classic
+security-light.glb	Yard Light	Lighting	security barn industrial	wall		Maximilian Schuster, Poly Haven (CC0)	Modern
+up-down-light.glb	Up and Down Wall Light	Lighting	modern cylinder sconce facade wash black	wall			Modern
+bollard-light.glb	Path Bollard Light	Lighting	garden drive modern post lamp low	floor			Modern
+led-street-light.glb	LED Street Light	Lighting	modern mast road parking slim pole tall	floor			Modern
+string-lights.glb	Terrace String Lights	Lighting	festoon bulbs garden party cafe poles warm	floor			Modern
+thatched-porch.glb	Thatched Porch	Canopies	cottage timber roof straw entrance village	floor			Medieval
+glass-marquise.glb	Iron and Glass Marquise	Canopies	paris entrance hotel fan canopy scalloped wrought iron belle epoque	wall			Classic
+scalloped-awning.glb	Scalloped Shop Awning	Canopies	striped canvas cafe shade shop fabric roll arms	wall			Classic
+entrance-portico.glb	Columned Entrance Porch	Canopies	portico georgian villa pillars classical townhouse white porch	floor			Classic
+glass-canopy.glb	Glass and Steel Canopy	Canopies	entrance porch rain cover modern tie rod	wall			Modern
+folding-awning.glb	Folding Arm Awning	Canopies	terrace shade fabric cassette retractable modern cafe	wall			Modern
+parasol.glb	Cafe Parasol	Canopies	umbrella terrace shade square wooden pole canvas	floor			Modern
+steel-pergola.glb	Steel and Timber Pergola	Canopies	terrace shade slats garden modern climbing outdoor	floor			Modern
+stone-corbel.glb	Moulded Stone Corbel	Ornaments	bracket gothic support roof beam wall	wall			Medieval
+wall-anchor.glb	Iron Wall Anchor	Ornaments	tie plate cross facade forged brick house	wall			Medieval
+long-banner.glb	Long Heraldic Banner	Ornaments	flag tapestry castle knight tournament cloth lion red gold	wall			Medieval
+dragon-capital.glb	Carved Dragon Capital	Ornaments	romanesque stone beasts corbel bracket capital church sculpture museum	wall			Medieval
+lion-capital.glb	Carved Lion Capital	Ornaments	romanesque stone king lions figure corbel bracket capital church sculpture	wall			Medieval
+cartouche-keystone.glb	Keystone with Carved Face	Ornaments	mascaron green man face arch stone baroque	wall			Classic
+corinthian-pilaster.glb	Corinthian Pilaster	Ornaments	column classical fluted capital acanthus facade stone	wall			Classic
+roof-cresting.glb	Iron Roof Cresting	Ornaments	ridge finial victorian spikes mansard lace	floor			Classic
+weathervane.glb	Cockerel Weathervane	Ornaments	rooster wind compass roof copper church barn	floor			Classic
+chimney-pots.glb	Brick Chimney with Pots	Ornaments	stack roof london terracotta clay smoke	floor			Classic
+stone-well.glb	Stone Well with Roof	Garden	village wishing bucket rope winch tiles yard	floor			Medieval
+rose-trellis.glb	Climbing Rose Trellis	Garden	ivy flowers plant wall green lattice	wall			Classic
+window-box.glb	Flower Window Box	Garden	planter geranium balcony plants iron	wall			Classic
+planter-crate.glb	Crate Planter	Garden	wooden box plants rustic	floor		James Ray Cock, Poly Haven (CC0)	Classic
+planter-long.glb	Long Wooden Planter	Garden	box plants rustic terrace	floor		James Ray Cock, Poly Haven (CC0)	Classic
+planter-raised.glb	Raised Planter	Garden	box plants rustic legs vegetable	floor		James Ray Cock, Poly Haven (CC0)	Classic
+bistro-set.glb	Terrace Table and Chairs	Garden	cafe bistro folding wood	floor		James Ray Cock, Poly Haven (CC0)	Classic
+stone-urn.glb	Stone Garden Urn	Garden	vase classical park terrace pedestal finial flowers	floor			Classic
+garden-hose.glb	Garden Hose on a Hook	Garden	green water wall	wall		Kuutti Siitonen, Poly Haven (CC0)	Modern
+street-bench.glb	Street Bench	Garden	park seat wood city	floor		Stuart Attenborrow, Poly Haven (CC0)	Modern
+living-wall.glb	Living Green Wall	Garden	vertical garden plants panel leaves modern eco	wall			Modern
+grass-planter.glb	Steel Planter with Grasses	Garden	corten box trough ornamental grass modern terrace	floor			Modern
+oak-barrels.glb	Oak Barrels	Street	cask wine beer cellar tavern market yard	floor			Medieval
+market-stall.glb	Market Stall	Street	fair trader striped awning wooden counter crates vegetables	floor			Medieval
+handcart.glb	Wooden Handcart	Street	market barrow wheel spokes hay sacks farm village	floor			Medieval
+pillar-box.glb	Red Pillar Box	Street	post letter mail london british cast iron royal	floor			Classic
+park-bench.glb	Cast Iron Park Bench	Street	victorian garden seat slats scroll arms paris	floor			Classic
+water-pump.glb	Village Water Pump	Street	hand pump cast iron trough courtyard well square	floor			Classic
+iron-bollard.glb	Cast Iron Bollard	Street	post pavement kerb chain victorian barrier	floor			Classic
+bike-rack.glb	Steel Bike Rack	Street	bicycle stand hoops cycle parking	floor			Modern
+concrete-bench.glb	Concrete and Timber Bench	Street	modern seat plaza park block	floor			Modern
+ev-charger.glb	Electric Car Charger	Street	ev charging station plug cable parking modern	floor			Modern
+bus-shelter.glb	Glass Bus Shelter	Street	stop tram waiting bench timetable modern roof	floor			Modern
+letterbox.glb	Vintage Letterbox	Fittings	mailbox post brass red enamel	wall			Classic
+rain-pipe.glb	Rain Pipe with Hopper	Fittings	downpipe gutter drain lead cast iron	wall			Classic
+air-conditioner.glb	Air Conditioner Unit	Fittings	aircon outdoor fan city	wall		Monsta3D, Poly Haven (CC0)	Modern
+air-conditioner-rusty.glb	Rusty Air Conditioner	Fittings	aircon outdoor fan old city	wall		Monsta3D, Poly Haven (CC0)	Modern
+dustbin.glb	Metal Dustbin	Fittings	trash can alley old	floor		GurJas Studios, Poly Haven (CC0)	Modern
+mailbox-bank.glb	Apartment Mailboxes	Fittings	letter boxes post wall modern lobby parcel	wall			Modern
+solar-panel.glb	Solar Panel	Fittings	photovoltaic roof energy electric tilt rack	floor			Modern

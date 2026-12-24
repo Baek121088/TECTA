@@ -63,3 +63,15 @@ Keep the version 1 field order fixed. For optional plugin data, use a named
 section with its own version and length-prefixed bytes, referencing objects
 by stable ID. Unknown sections survive a load/save cycle. A change to required
 records needs a new format version and a reader for the older layout.
+
+Sections in use besides the main ones: `tecta.assemblies`,
+`tecta.array-assets`, `tecta.ornaments`, `tecta.roofs`, `tecta.faces` (the
+materials of single faces), `tecta.shapes` (soft edges, smooth shading, and
+which mass is an editable copy of which object) and `tecta.fittings` (the
+designs of crafted windows and their settings by name). An older build shows
+painted faces in the main material, edges sharp, an original next to its copy,
+and plain windows of the same size.
+Ornaments are stored by their settings: a project saved by an older build shows
+them with today's shapes, unless single faces of one were painted or edited.
+Built-in textures are stored by name (`builtin:<name>/color` and so on), never
+as files or pixels.

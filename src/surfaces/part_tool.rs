@@ -10,13 +10,15 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use bevy_egui::input::EguiWantsInput;
 
+use super::form::{self, Aim};
 use super::parts::{self, Fitted, MAX_PARTS, PartKind, RoofPart, RoofParts};
 use super::{Generated, Plan, Surface, SurfacePanel};
 use crate::camera::{ViewportCamera, ViewportRegion};
+use crate::ghost::{Fit, Ghosts};
 use crate::history::{Change, History, HistoryRequest, Transaction};
 use crate::scene::{Ground, ObjectId};
 use crate::snapping::{self, Snapping};
-use crate::walls::{EditorTool, WallInputSystems};
+use crate::walls::{EditorTool, WallInputSystems, build_mesh};
 
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<PartEdit>()
@@ -37,6 +39,9 @@ pub(super) fn plugin(app: &mut App) {
 
 #[derive(Default, Reflect, GizmoConfigGroup)]
 struct PartGizmos;
+
+/// The name of this tool's preview.
+const GHOST: &str = "roof part";
 
 /// A part of a roof: the roof and its slot.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -122,6 +127,7 @@ type RoofItem<'a> = (Entity, &'a ObjectId, &'a mut Surface, Option<&'a Generated
 fn fitted_with(generated: &Generated, parts: &RoofParts) -> Vec<Fitted> {
     Plan {
         parts: *parts,
+        aim: Aim::Fits,
         ..generated.plan.clone()
     }
     .build_full()
@@ -183,7 +189,11 @@ fn part_tool(
     ),
     camera: Single<(&Camera, &GlobalTransform), With<ViewportCamera>>,
     mut ray_cast: MeshRayCast,
-    objects: Query<(), (With<ObjectId>, Without<Ground>)>,
+    mut ghosts: ResMut<Ghosts>,
+    (objects, wholes): (
+        Query<(), (With<ObjectId>, Without<Ground>)>,
+        crate::paint::Wholes,
+    ),
     mut roofs: Query<RoofItem>,
 ) {
     let (window_id, window) = *window;
@@ -397,16 +407,16 @@ fn part_tool(
     let mut over = None;
     if let Some(ray) = ray.filter(|_| usable && !navigating) {
         // The nearest object; only a roof takes parts.
-        let is_object = |entity| objects.contains(entity);
+        let is_object = |entity| objects.contains(wholes.of(entity));
         let settings = MeshRayCastSettings::default()
             .with_filter(&is_object)
             .always_early_exit();
         if let Some((entity, hit)) = ray_cast.cast_ray(ray, &settings).first()
             && roofs
-                .get(*entity)
+                .get(wholes.of(*entity))
                 .is_ok_and(|(_, _, s, g)| s.roof && g.is_some())
         {
-            over = Some((*entity, hit.point, hit.normal));
+            over = Some((wholes.of(*entity), hit.point, hit.normal));
         }
     }
     let mut hovered = None;
@@ -447,6 +457,22 @@ fn part_tool(
                     match fitted.iter().find(|f| f.slot == slot) {
                         Some(f) if keeps(&before, &parts::fits(&fitted), slot) => {
                             edit.lines.extend(f.lines.iter().map(|l| (*l, Mark::New)));
+                            let fit = if grid.is_some() {
+                                Fit::Snapped
+                            } else {
+                                Fit::Ready
+                            };
+                            let plan = Plan {
+                                parts: candidate,
+                                ..generated.plan.clone()
+                            };
+                            ghosts.show_made(
+                                GHOST,
+                                fit,
+                                &(id, part, plan.y, plan.profile.pitch),
+                                Transform::IDENTITY,
+                                || build_mesh(plan.piece(slot).unwrap_or_default()),
+                            );
                             edit.readout = Some(format!("Click: add  ·  {}", describe(&part)));
                             let target = PartRef {
                                 entity,
@@ -456,6 +482,30 @@ fn part_tool(
                             hovered = Some((target, part, p, (point, normal), true));
                         }
                         _ => {
+                            // Still there, in the colour of what cannot be.
+                            let gradient = -normal.xz() / normal.y.max(0.05);
+                            let (plan, centre) = (&generated.plan, generated.centre);
+                            if let Some(mesh) = (normal.y > 0.05)
+                                .then(|| {
+                                    form::loose(
+                                        &part,
+                                        plan.form.covering,
+                                        centre,
+                                        plan.y,
+                                        point,
+                                        gradient,
+                                    )
+                                })
+                                .flatten()
+                            {
+                                ghosts.show_made(
+                                    GHOST,
+                                    Fit::Blocked,
+                                    &("loose", id, part, point),
+                                    Transform::IDENTITY,
+                                    || build_mesh(mesh),
+                                );
+                            }
                             edit.readout = Some(
                                 match part.kind {
                                     PartKind::Dormer | PartKind::CrossGable => {
@@ -505,6 +555,7 @@ fn part_tool(
                         let target = PartRef { slot, ..target };
                         edit.picked = Some(target);
                         edit.note = None;
+                        ghosts.settle(GHOST);
                         edit.drag = Some(Drag {
                             target,
                             before,

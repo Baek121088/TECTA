@@ -2,7 +2,7 @@
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use bevy_egui::egui::{self, Color32, CornerRadius, RichText, Stroke, vec2};
+use bevy_egui::egui::{self, Color32, RichText, Stroke, vec2};
 
 use super::guides::CompositionGuides;
 use super::{
@@ -13,13 +13,7 @@ use crate::history::{Change, History, Transaction};
 use crate::look::Capture;
 use crate::scene::ObjectId;
 use crate::selection::Selected;
-
-const TEXT: Color32 = Color32::from_rgb(245, 245, 245);
-const MUTED: Color32 = Color32::from_rgb(180, 180, 180);
-const ON_ACCENT: Color32 = Color32::from_gray(30);
-const ACCENT_FILL: Color32 = Color32::from_gray(238);
-const ACCENT_RIM: Color32 = Color32::from_rgb(255, 255, 255);
-const WELL_FILL: Color32 = Color32::from_rgba_premultiplied(14, 14, 14, 14);
+use crate::workspace::chrome::{ACCENT_FILL, ACCENT_RIM, MUTED, ON_ACCENT, TEXT, card, section};
 
 type CameraRow = (
     Entity,
@@ -47,21 +41,6 @@ pub(crate) struct OpenCameraEdit {
     before: Vec<(ObjectId, SceneCamera)>,
 }
 
-fn card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new()
-        .fill(WELL_FILL)
-        .stroke(Stroke::new(1.0, Color32::from_white_alpha(32)))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(egui::Margin::symmetric(11, 9))
-        .show(ui, add_contents);
-}
-
-fn section_heading(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(6.0);
-    ui.label(RichText::new(title).size(12.5).strong().color(TEXT));
-    ui.add_space(4.0);
-}
-
 fn pill_button(ui: &mut egui::Ui, label: &str, selected: bool, width: f32) -> egui::Response {
     let mut btn =
         egui::Button::new(RichText::new(label).color(if selected { ON_ACCENT } else { TEXT }))
@@ -79,8 +58,8 @@ pub(crate) fn add_camera_button(
     spawn_requests: &mut MessageWriter<SpawnCameraRequest>,
 ) -> bool {
     if ui
-        .button(RichText::new("+ Cam").size(11.5).color(TEXT))
-        .on_hover_text("Add a placeable cinematic camera aligned to the current editor view")
+        .button(RichText::new("+ Cam").size(13.0).color(TEXT))
+        .on_hover_text("Add a camera where you are looking from")
         .clicked()
     {
         spawn_requests.write(SpawnCameraRequest);
@@ -128,8 +107,8 @@ pub(crate) fn top_bar_switcher(
         if preview.active.is_some() {
             ui.separator();
             for (mode, label) in [
-                (PreviewMode::Viewport, "Full viewport preview"),
-                (PreviewMode::PictureInPicture, "Picture-in-picture"),
+                (PreviewMode::Viewport, "Full-size preview"),
+                (PreviewMode::PictureInPicture, "Small picture"),
             ] {
                 if ui.selectable_label(preview.mode == mode, label).clicked() {
                     preview.mode = mode;
@@ -139,13 +118,13 @@ pub(crate) fn top_bar_switcher(
         }
     })
     .response
-    .on_hover_text("Switch between placed cinematic cameras and the editor camera");
+    .on_hover_text("Switch between the placed cameras and your own view");
 
     if preview.active.is_some() {
         let pip = preview.mode == PreviewMode::PictureInPicture;
         if ui
             .add(
-                egui::Button::new(RichText::new("PiP").size(11.5).color(if pip {
+                egui::Button::new(RichText::new("PiP").size(13.0).color(if pip {
                     ON_ACCENT
                 } else {
                     TEXT
@@ -157,7 +136,7 @@ pub(crate) fn top_bar_switcher(
                     Color32::from_white_alpha(18)
                 }),
             )
-            .on_hover_text("Toggle picture-in-picture vs full-viewport camera preview")
+            .on_hover_text("Show the camera in a small picture or in the whole view")
             .clicked()
         {
             preview.mode = if pip {
@@ -173,22 +152,31 @@ pub(crate) fn top_bar_switcher(
 pub(crate) fn look_cameras_section(ui: &mut egui::Ui, params: &mut CameraUiParams) -> bool {
     let mut spawned = false;
 
-    section_heading(ui, "Composition guides");
+    section(ui, "Composition guides");
     card(ui, |ui| {
-        ui.checkbox(&mut params.editor_guides.golden_ratio, "Golden ratio");
-        ui.checkbox(&mut params.editor_guides.center, "Center crosshair");
-        ui.checkbox(
+        crate::workspace::chrome::checkbox(
+            ui,
+            &mut params.editor_guides.golden_ratio,
+            "Golden ratio",
+        );
+        crate::workspace::chrome::checkbox(
+            ui,
+            &mut params.editor_guides.center,
+            "Center crosshair",
+        );
+        crate::workspace::chrome::checkbox(
+            ui,
             &mut params.editor_guides.safe_areas,
             "Safe areas (90% / 80%)",
         );
     });
 
-    section_heading(ui, "Cinematic cameras");
+    section(ui, "Cinematic cameras");
     card(ui, |ui| {
         let avail = ui.available_width();
         ui.horizontal(|ui| {
             if pill_button(ui, "+ Add camera", false, (avail * 0.55).max(100.0))
-                .on_hover_text("Spawn a Camera3d scene object at the current editor view")
+                .on_hover_text("Place a camera where you are looking from")
                 .clicked()
             {
                 params.spawn_requests.write(SpawnCameraRequest);
@@ -196,7 +184,7 @@ pub(crate) fn look_cameras_section(ui: &mut egui::Ui, params: &mut CameraUiParam
             }
             if params.preview.active.is_some()
                 && pill_button(ui, "Editor view", false, (avail * 0.40).max(80.0))
-                    .on_hover_text("Return viewport to the independent editor camera")
+                    .on_hover_text("Back to your own view")
                     .clicked()
             {
                 params.switch_requests.write(SwitchCameraRequest(None));
@@ -217,7 +205,7 @@ pub(crate) fn look_cameras_section(ui: &mut egui::Ui, params: &mut CameraUiParam
             ui.add_space(4.0);
             ui.label(
                 RichText::new("No placed cameras yet. Placed cameras export as glTF cameras.")
-                    .size(11.0)
+                    .size(12.5)
                     .color(MUTED),
             );
         } else {
@@ -228,7 +216,7 @@ pub(crate) fn look_cameras_section(ui: &mut egui::Ui, params: &mut CameraUiParam
                         ((ui.available_width() - ui.spacing().item_spacing.x) * 0.5).max(70.0);
                     if pill_button(
                         ui,
-                        "Viewport",
+                        "View",
                         params.preview.mode == PreviewMode::Viewport,
                         half,
                     )
@@ -238,7 +226,7 @@ pub(crate) fn look_cameras_section(ui: &mut egui::Ui, params: &mut CameraUiParam
                     }
                     if pill_button(
                         ui,
-                        "PiP inset",
+                        "Small picture",
                         params.preview.mode == PreviewMode::PictureInPicture,
                         half,
                     )
@@ -262,7 +250,7 @@ pub(crate) fn look_cameras_section(ui: &mut egui::Ui, params: &mut CameraUiParam
                     }
                     if ui
                         .small_button("Align")
-                        .on_hover_text("Align this camera to the editor view (undoable)")
+                        .on_hover_text("Put this camera where you are looking from (can be undone)")
                         .clicked()
                     {
                         params.align_requests.write(AlignCameraToViewRequest(id));
@@ -301,11 +289,11 @@ pub(crate) fn camera_details_panel(
     let mut active = false;
     let mut changed = false;
 
-    section_heading(ui, "Camera");
+    section(ui, "Camera");
     if selected_count > 1 {
         ui.label(
             RichText::new(format!("Editing {selected_count} cameras"))
-                .size(11.0)
+                .size(12.5)
                 .color(MUTED),
         );
     }
@@ -322,7 +310,7 @@ pub(crate) fn camera_details_panel(
                 "Look through"
             };
             if pill_button(ui, look_label, is_previewed, half)
-                .on_hover_text("Preview through this camera without moving the editor camera")
+                .on_hover_text("Look through this camera without moving your own view")
                 .clicked()
             {
                 if is_previewed {
@@ -334,7 +322,7 @@ pub(crate) fn camera_details_panel(
                 }
             }
             if pill_button(ui, "Align to view", false, half)
-                .on_hover_text("Match this camera's transform to the editor view (undoable)")
+                .on_hover_text("Put this camera where you are looking from (can be undone)")
                 .clicked()
             {
                 params
@@ -345,8 +333,8 @@ pub(crate) fn camera_details_panel(
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let pip_on = is_previewed && params.preview.mode == PreviewMode::PictureInPicture;
-            if pill_button(ui, "PiP preview", pip_on, half)
-                .on_hover_text("Show this camera in a live picture-in-picture inset while flying")
+            if pill_button(ui, "Small preview", pip_on, half)
+                .on_hover_text("Show this camera in a small picture while you move around")
                 .clicked()
             {
                 if pip_on {
@@ -364,7 +352,7 @@ pub(crate) fn camera_details_panel(
                     egui::Button::new(RichText::new("Capture").color(TEXT))
                         .min_size(vec2(half, 25.0)),
                 )
-                .on_hover_text("Capture clean screenshot through the active camera")
+                .on_hover_text("Save a clean picture through this camera")
                 .clicked()
             {
                 if !is_previewed || params.preview.mode != PreviewMode::Viewport {
@@ -426,7 +414,7 @@ pub(crate) fn camera_details_panel(
                 ui.end_row();
 
                 // Focal length <-> Vertical FOV (bidirectional)
-                ui.label(RichText::new("Focal length").color(MUTED));
+                ui.label(RichText::new("Lens zoom").color(MUTED));
                 let r = ui.add(
                     egui::DragValue::new(&mut edited.focal_length_mm)
                         .speed(0.5)
@@ -438,7 +426,7 @@ pub(crate) fn camera_details_panel(
                 changed |= r.changed();
                 ui.end_row();
 
-                ui.label(RichText::new("Vertical FOV").color(MUTED));
+                ui.label(RichText::new("View height").color(MUTED));
                 let mut vfov = edited.vertical_fov_deg();
                 let r = ui.add(
                     egui::DragValue::new(&mut vfov)
@@ -454,7 +442,7 @@ pub(crate) fn camera_details_panel(
                 }
                 ui.end_row();
 
-                ui.label(RichText::new("Horizontal FOV").color(MUTED));
+                ui.label(RichText::new("View width").color(MUTED));
                 ui.label(
                     RichText::new(format!("{:.1}°", edited.horizontal_fov_deg()))
                         .monospace()
@@ -498,7 +486,7 @@ pub(crate) fn camera_details_panel(
                 }
 
                 // Clipping planes (validated)
-                ui.label(RichText::new("Near clip").color(MUTED));
+                ui.label(RichText::new("Hide nearer than").color(MUTED));
                 let rn = ui.add(
                     egui::DragValue::new(&mut edited.near)
                         .speed(0.01)
@@ -515,7 +503,7 @@ pub(crate) fn camera_details_panel(
                 }
                 ui.end_row();
 
-                ui.label(RichText::new("Far clip").color(MUTED));
+                ui.label(RichText::new("Hide beyond").color(MUTED));
                 let rf = ui.add(
                     egui::DragValue::new(&mut edited.far)
                         .speed(5.0)
@@ -533,8 +521,9 @@ pub(crate) fn camera_details_panel(
                 ui.end_row();
 
                 // Depth of Field
-                ui.label(RichText::new("Depth of field").color(MUTED));
-                if ui.checkbox(&mut edited.depth_of_field, "").changed() {
+                ui.label(RichText::new("Background blur").color(MUTED));
+                if crate::workspace::chrome::checkbox(ui, &mut edited.depth_of_field, "").changed()
+                {
                     changed = true;
                 }
                 ui.end_row();
@@ -552,7 +541,7 @@ pub(crate) fn camera_details_panel(
                     changed |= r.changed();
                     ui.end_row();
 
-                    ui.label(RichText::new("Aperture").color(MUTED));
+                    ui.label(RichText::new("Lens opening").color(MUTED));
                     let r = ui.add(
                         egui::DragValue::new(&mut edited.aperture_f_stops)
                             .speed(0.1)
@@ -567,16 +556,17 @@ pub(crate) fn camera_details_panel(
             });
 
         ui.add_space(6.0);
-        ui.label(RichText::new("Composition guides").size(11.5).color(MUTED));
+        ui.label(RichText::new("Composition guides").size(13.0).color(MUTED));
         let g = &mut edited.guides;
-        changed |= ui
-            .checkbox(&mut g.rule_of_thirds, "Rule of thirds")
+        changed |= crate::workspace::chrome::checkbox(ui, &mut g.rule_of_thirds, "Rule of thirds")
             .changed();
-        changed |= ui.checkbox(&mut g.golden_ratio, "Golden ratio").changed();
-        changed |= ui.checkbox(&mut g.center, "Center crosshair").changed();
-        changed |= ui
-            .checkbox(&mut g.safe_areas, "Safe areas (90% / 80%)")
-            .changed();
+        changed |=
+            crate::workspace::chrome::checkbox(ui, &mut g.golden_ratio, "Golden ratio").changed();
+        changed |=
+            crate::workspace::chrome::checkbox(ui, &mut g.center, "Center crosshair").changed();
+        changed |=
+            crate::workspace::chrome::checkbox(ui, &mut g.safe_areas, "Safe areas (90% / 80%)")
+                .changed();
     });
 
     if changed && edited != before_primary {

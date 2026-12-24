@@ -563,7 +563,7 @@ mod tests {
         app.world_mut()
             .resource_mut::<History>()
             .record(Transaction::new(
-                "Regenerate UVs",
+                "Lay the pattern out anew",
                 vec![Change::AutoUv {
                     id: root_id,
                     before: AutoUv(false),

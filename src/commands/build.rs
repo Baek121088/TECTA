@@ -10,6 +10,7 @@ use super::scene::{all, made, num, typed, v2, v3};
 use super::stage::level_arg;
 use super::{Access, Args, Command, Ctx, Error, Outcome, Param, Type};
 use crate::history::{Change, ObjectSnapshot};
+use crate::ornament::joinery::{self, Design};
 use crate::scene::{ObjectId, ObjectIds};
 use crate::surfaces::form::{Covering, End};
 use crate::surfaces::{self, Profile, Rooms, Shape, Surface, draw, profile::Finial};
@@ -172,6 +173,8 @@ pub(super) fn fixture_json(f: &WallFixture) -> Value {
         "swing": num(f.swing),
         "imported": f.imported,
         "anchor": v3(f.anchor),
+        "design": f.design.map_or("plain", |d| d.key()),
+        "settings": f.design.map(|d| super::ornaments::numbers_json(d.params(), &d.numbers())),
     })
 }
 
@@ -578,6 +581,33 @@ fn delete_opening(ctx: &mut Ctx, args: &Args) -> Result<Outcome, Error> {
 
 // ------------------------------------------------------------ fixtures
 
+/// `plain`, then every [`Design`] by its key.
+const DESIGNS: &[&str] = &["plain", "casement", "tracery", "rose"];
+
+/// Puts a design in, or changes the settings of the one there.
+fn set_design(f: &mut WallFixture, args: &Args) -> Result<(), Error> {
+    match args.text("design") {
+        Some("plain") => f.design = None,
+        Some(key) if f.design.is_none_or(|d| d.key() != key) => {
+            f.design = Design::named(key);
+        }
+        _ => {}
+    }
+    if f.design.is_some() && (f.kind == FixtureKind::Door || f.imported) {
+        return Err(Error::new("not_allowed", "That design is for a window").param("design"));
+    }
+    let Some(settings) = args.object("settings") else {
+        return Ok(());
+    };
+    let Some(design) = &mut f.design else {
+        return Err(Error::new("not_allowed", "A plain one has no settings").param("settings"));
+    };
+    let mut numbers = design.numbers();
+    super::ornaments::read_settings(design.params(), &mut numbers, settings)?;
+    *design = design.with(&numbers);
+    Ok(())
+}
+
 macro_rules! fixture_params {
     ($($first:expr),*) => {
         &[
@@ -592,12 +622,15 @@ macro_rules! fixture_params {
             Param::optional("frame_width", Type::Num(0.02, 0.3), ""),
             Param::optional("hinge", Type::Choice(SIDES), ""),
             Param::optional("swing", Type::Num(-135.0, 135.0), "Degrees open; positive outwards"),
+            Param::optional("design", Type::Choice(DESIGNS), "A crafted window or door, or plain"),
+            Param::optional("settings", Type::Settings, "Of the design, as object.get lists them"),
             Param::optional("anchor", Type::Triple(-5.0, 5.0), "Imported assets only"),
         ]
     };
 }
 
 fn set_fixture(mut f: WallFixture, args: &Args) -> Result<WallFixture, Error> {
+    let was = Vec2::new(f.width, f.height);
     f.at = args.num("at").unwrap_or(f.at);
     f.width = args.num("width").unwrap_or(f.width);
     f.height = args.num("height").unwrap_or(f.height);
@@ -629,6 +662,8 @@ fn set_fixture(mut f: WallFixture, args: &Args) -> Result<WallFixture, Error> {
         }
         f.anchor = anchor;
     }
+    set_design(&mut f, args)?;
+    f.fit(was);
     Ok(f)
 }
 
@@ -665,17 +700,29 @@ fn create_fixture(ctx: &mut Ctx, args: &Args) -> Result<Outcome, Error> {
     let start = if args.text("kind") == Some("door") {
         WallFixture::door(ObjectId(host), wall.level, at)
     } else {
-        WallFixture::window(ObjectId(host), wall.level, at)
+        match args.text("design").and_then(Design::named) {
+            Some(d) => WallFixture::designed(ObjectId(host), wall.level, at, Face::Left, d),
+            None => WallFixture::window(ObjectId(host), wall.level, at),
+        }
     };
     let fixture = set_fixture(start, args)?;
     check_fixture(&fixture, &wall)?;
     let id = ctx.world.resource_mut::<ObjectIds>().next();
     let kind = fixture.kind.label();
     ctx.label(format!("Add {kind}"));
+    let materials = fixture.design.map(|design| {
+        let (slots, added) = ctx
+            .world
+            .resource_mut::<crate::materials::MaterialLibrary>()
+            .noting(|lib| joinery::materials(&design, lib));
+        added.into_iter().for_each(|c| ctx.applied(c));
+        slots
+    });
     ctx.apply(Change::Create(vec![ObjectSnapshot {
         id,
         name: Some(Name::new(format!("{kind} {}", id.0))),
         transform: fixture.pivot_transform(wall.thickness),
+        materials,
         fixture: Some(fixture),
         ..default()
     }]));

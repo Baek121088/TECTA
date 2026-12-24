@@ -20,7 +20,14 @@ const VIEWS: &[&str] = &["perspective", "top", "front", "right"];
 const PREVIEWS: &[&str] = &["viewport", "pip"];
 const COLORS: &[&str] = &["random", "material"];
 const BUILDING: &[&str] = &["full", "exterior", "partial"];
-const PRESETS: &[&str] = &["noon", "golden_hour", "overcast", "blue_hour", "interior"];
+const PRESETS: &[&str] = &[
+    "morning",
+    "noon",
+    "golden_hour",
+    "overcast",
+    "blue_hour",
+    "interior",
+];
 const TONES: &[&str] = &["agx", "aces", "tony_mc_mapface", "filmic"];
 const ASPECTS: &[&str] = &["viewport", "16:9", "2.39:1", "1:1", "4:5"];
 
@@ -125,6 +132,13 @@ fn look_set(ctx: &mut Ctx, args: &Args) -> Result<Outcome, Error> {
     }
     if let Some(aspect) = args.text("aspect") {
         look.aspect = Aspect::ALL[at(ASPECTS, aspect)];
+    }
+    if args.has("preset") || args.bool("enabled") == Some(true) {
+        let mut display = *ctx.world.resource::<DisplaySettings>();
+        look.show(look.enabled, &mut display);
+        ctx.world
+            .resource_mut::<DisplaySettings>()
+            .set_if_neq(display);
     }
     *ctx.world.resource_mut::<Look>() = look;
     Ok(look_json(ctx.world).into())
@@ -259,6 +273,11 @@ fn set_display(ctx: &mut Ctx, args: &Args) -> Result<Outcome, Error> {
     display.shadows = args.bool("shadows").unwrap_or(display.shadows);
     if *ctx.world.resource::<DisplaySettings>() != display {
         *ctx.world.resource_mut::<DisplaySettings>() = display;
+    }
+    if let Some(shown) = args.bool("grid") {
+        ctx.world
+            .resource_mut::<crate::grid::GridView>()
+            .set_if_neq(crate::grid::GridView { shown });
     }
     let mut guides = ctx.world.resource_mut::<EditorGuides>();
     if let Some(v) = args.bool("golden_ratio") {
@@ -455,7 +474,8 @@ pub(super) const COMMANDS: &[Command] = &[
                 "Random colours or materials",
             ),
             flag("shuffle", "Reassign the random colours"),
-            flag("shadows", ""),
+            flag("shadows", "Light and shadow; off draws everything flat"),
+            flag("grid", "Construction grid"),
             flag("golden_ratio", ""),
             flag("center", "Center crosshair"),
             flag("safe_areas", ""),
