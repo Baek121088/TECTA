@@ -60,10 +60,12 @@ BIM이나 시공 도면 프로그램은 아닙니다. 축척 도면, 물량 산�
 
 ## 이 건물
 
-|  |  |
-| --- | --- |
-| ![낮에 본 건물 전체](docs/images/hero-day.jpg) | ![슬레이트 돔과 다락창](docs/images/dome.jpg) |
-| ![쌍기둥 사이의 반원형 돌 발코니](docs/images/balconies.jpg) | ![1층 카페](docs/images/street.jpg) |
+<p align="center">
+  <img src="docs/images/hero-day.jpg" width="49%" alt="낮에 본 건물 전체">
+  <img src="docs/images/dome.jpg" width="49%" alt="슬레이트 돔과 다락창">
+  <img src="docs/images/balconies.jpg" width="49%" alt="쌍기둥 사이의 반원형 돌 발코니">
+  <img src="docs/images/street.jpg" width="49%" alt="1층 카페">
+</p>
 
 사진 한 장을 보고 다시 지은 프랑스풍 모퉁이 건물입니다. AI가 사진을 찍은 카메라
 위치를 계산하고, 벽과 기둥, 발코니, 가로등까지 TECTA의 명령으로 놓았습니다. 프로젝트

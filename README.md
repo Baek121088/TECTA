@@ -63,10 +63,12 @@ quantities, no IFC.
 
 ## This building
 
-|  |  |
-| --- | --- |
-| ![The whole building by day](docs/images/hero-day.jpg) | ![The slate dome and dormers](docs/images/dome.jpg) |
-| ![Half-round stone balconies between paired columns](docs/images/balconies.jpg) | ![The café on the ground floor](docs/images/street.jpg) |
+<p align="center">
+  <img src="docs/images/hero-day.jpg" width="49%" alt="The whole building by day">
+  <img src="docs/images/dome.jpg" width="49%" alt="The slate dome and dormers">
+  <img src="docs/images/balconies.jpg" width="49%" alt="Half-round stone balconies between paired columns">
+  <img src="docs/images/street.jpg" width="49%" alt="The café on the ground floor">
+</p>
 
 A French corner building rebuilt from a single photograph. An AI client worked out
 the camera of the photo and placed every wall, column, balcony and lamp through
