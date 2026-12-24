@@ -72,7 +72,8 @@ quantities, no IFC.
 
 A French corner building rebuilt from a single photograph. An AI client worked out
 the camera of the photo and placed every wall, column, balcony and lamp through
-TECTA's commands: more than 6,500 objects in one project. The pictures are captures of the
+TECTA's commands: more than 6,500 objects in one project, with
+the street around it. The pictures are captures of the
 TECTA viewport; only a few specks in the sky were retouched.
 
 ## Download
