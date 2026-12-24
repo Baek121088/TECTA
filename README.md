@@ -1,58 +1,124 @@
-# TECTA
+<h1 align="center">TECTA</h1>
 
-**English** · [한국어](README.ko.md)
+<p align="center">
+  <b>Draw a building in metres. Light it like a film set. Take it into your game engine.</b><br>
+  A free, open-source architectural editor for Windows, written in Rust.
+</p>
 
-![A clay roof on a two-storey building in TECTA](docs/images/roof.png)
+<p align="center">
+  <a href="https://github.com/Baek121088/TECTA/releases/latest"><img alt="download" src="https://img.shields.io/github/v/release/Baek121088/TECTA?label=download&color=2f6fd0"></a>
+  <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-444">
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-444"></a>
+  <a href="https://discord.gg/YERpe9RBXU"><img alt="Discord" src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white"></a>
+  <a href="https://www.youtube.com/@BAEK_19nm"><img alt="YouTube" src="https://img.shields.io/badge/YouTube-BAEK__19nm-FF0000?logo=youtube&logoColor=white"></a>
+</p>
 
-TECTA is a desktop editor for architectural scenes. You draw walls, floors,
-roofs, stairs, openings, fences and furnishings in metres, give them PBR
-materials and lights, and export the result to GLB, glTF, OBJ, USD or FBX
-for game engines and DCC tools. Architectural data (walls, roofs, openings)
-stays editable; meshes are generated from it.
+<p align="center"><b>English</b> · <a href="README.ko.md">한국어</a></p>
 
-- **Walls and floors** that stay linked: raise a storey and everything above
-  moves along.
-- **Roofs** with real tiles: click a building of any plan, then drag height and
-  overhang.
-- **Libraries** of models and materials as picture grids, to drag into the view.
-- **F1** finds every action and its shortcut.
-- **Python scripts and AI clients** (MCP) can use the same commands as you.
+![A round corner building with a slate dome, lit at dusk, made in TECTA](docs/images/hero-night.jpg)
 
-![The material library](docs/images/materials.png)
+<p align="center"><sub>Built with TECTA's own commands and photographed in its viewport. See <a href="#this-building">how it was made</a>.</sub></p>
 
-This is an early demo, version 0.0.2: expect rough edges and keep copies of
-your work. The interface is in English. Windows 10 or 11, 64-bit, with a GPU that supports
-DirectX 12 or Vulkan.
+## Why TECTA
 
-## Run
+**A building stays a building.** Walls, storeys, roofs and openings are kept as what
+they are, not as loose triangles. Make a storey taller and everything above moves
+along. Move a window and the wall closes behind it.
 
-Get it from [Releases](https://github.com/Baek121088/TECTA/releases):
+**Roofs that work on any plan.** Click a building and it gets one roof with proper
+ridges, hips and valleys, real tiles or slates, and handles for height and overhang.
 
-- **`tecta-0.0.2-setup.exe`** installs TECTA for you alone, without administrator
-  rights, adds it to the Start menu and opens `.tecta` files with it. Remove it in
-  Windows **Settings › Apps**; your projects stay.
-- **`tecta-0.0.2-windows-x64.zip`** needs no installation: unzip it and start
+**162 finished pieces included.** Doors, windows, signs, railings, lamps and street
+furniture in medieval, classic and modern European styles, with scanned materials.
+Drag a door onto a wall and the wall opens for it.
+
+**What you see is the picture.** Time of day, sky, lamps, exposure and cameras are
+all in the viewport. Press F9 to capture it.
+
+**People, scripts and AI share the same commands.** 114 tools over MCP for AI
+clients such as Claude Code or Codex, the same ones from Python, and Ctrl+Z works
+on what they did.
+
+**It is yours.** MIT licence, no account, no data collected. Projects are files on
+your own PC.
+
+![The TECTA editor with the building open](docs/images/editor.jpg)
+
+| A clay roof with real tiles | The material library |
+| --- | --- |
+| ![A clay roof with real tiles](docs/images/roof.png) | ![The material library](docs/images/materials.png) |
+
+## Who it is for
+
+| You are | TECTA helps you |
+| --- | --- |
+| **A game or environment artist** | make a street of believable buildings and export GLB, glTF, FBX, USD or OBJ to Unreal, Unity, Godot or Blender |
+| **An indie developer** | get real doors, windows and roofs without modelling each one |
+| **An architect or student** | try out a massing or a façade in metres and show it in good light |
+| **A film or animation maker** | build a set, place cameras and find the shot early |
+| **A tinkerer** | generate buildings from Python, or let an AI client build beside you |
+
+TECTA is not a BIM or construction drawing program: no plans to scale, no
+quantities, no IFC.
+
+## This building
+
+|  |  |
+| --- | --- |
+| ![The whole building by day](docs/images/hero-day.jpg) | ![The slate dome and dormers](docs/images/dome.jpg) |
+| ![Half-round stone balconies between paired columns](docs/images/balconies.jpg) | ![The café on the ground floor](docs/images/street.jpg) |
+
+A French corner building rebuilt from a single photograph. An AI client worked out
+the camera of the photo and placed every wall, column, balcony and lamp through
+TECTA's commands: more than 6,500 objects in one project. The pictures are captures of the
+TECTA viewport; only a few specks in the sky were retouched.
+
+## Download
+
+**[Get the latest version](https://github.com/Baek121088/TECTA/releases/latest)**
+
+- **`tecta-<version>-setup.exe`** (recommended) installs TECTA for you alone, without
+  administrator rights, adds it to the Start menu and opens `.tecta` files with it.
+  Remove it in Windows **Settings › Apps**; your projects stay.
+- **`tecta-<version>-windows-x64.zip`** needs no installation: unzip it and start
   `tecta.exe`.
 
-When a newer version is out, TECTA offers it at the next start and updates itself
-if you agree. Version 0.0.1 could not do this yet: get 0.0.2 by hand once.
+You need Windows 10 or 11, 64-bit, and a GPU that supports DirectX 12 or Vulkan.
 
-The program is not code-signed, so Windows may ask before it starts; see
-[SECURITY.md](SECURITY.md).
+> [!NOTE]
+> This is an early demo: expect rough edges and keep copies of your work. The
+> interface is in English. The program is not code-signed, so Windows may ask before
+> it starts; see [SECURITY.md](SECURITY.md).
 
-TECTA keeps your work in `Documents\TECTA` when installed, and in the folder it is
-started in when unzipped:
+When a newer version is out, TECTA offers it at the next start and updates itself if
+you agree. Version 0.0.1 could not do this yet: get the latest one by hand once.
 
-- `projects/` – untitled project autosaves
-- `exports/` – default export location
-- `captures/` – screenshots
+## First building in six steps
 
-Its catalogues (imported model library, material library, last project) are in
+1. **L** – draw the walls.
+2. **O** – cut windows and doors.
+3. **G** – click the building to put a roof on.
+4. **C** – paint on materials.
+5. **Ctrl+Space** – drag in doors, lamps and furniture.
+6. **F7** – set the light, then **F9** to take the picture.
+
+**F1** finds every action and its shortcut.
+
+| Guide | What is in it |
+| --- | --- |
+| [User guide](docs/user-guide.md) | the whole workflow, libraries, AI connection, Python, shortcuts |
+| [Command map](docs/commands.md) | every action and its command for scripts and AI clients |
+| [Project files](docs/project-files.md) | saving, autosave and recovery |
+
+When installed, TECTA keeps your work in `Documents\TECTA`; unzipped, in the folder
+it is started in: `projects/`, `exports/` and `captures/`. Its libraries are in
 `%LOCALAPPDATA%\TECTA`.
 
-See [docs/user-guide.md](docs/user-guide.md) for the workflow and shortcuts
-and [docs/project-files.md](docs/project-files.md) for saving, autosave and
-recovery.
+## Community
+
+- **[Discord](https://discord.gg/YERpe9RBXU)** – questions, ideas, show what you built
+- **[YouTube](https://www.youtube.com/@BAEK_19nm)** – videos
+- **[Issues](https://github.com/Baek121088/TECTA/issues)** – bugs and requests
 
 ## Build from source
 

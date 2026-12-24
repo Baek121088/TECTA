@@ -98,5 +98,5 @@ jobs:
             gh release upload "$GITHUB_REF_NAME" dist/* --clobber
             gh release edit "$GITHUB_REF_NAME" --title "$title (demo)" --notes-file notes.md
           else
-            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --prerelease --title "$title (demo)" --notes-file notes.md
+            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --latest --title "$title (demo)" --notes-file notes.md
           fi
